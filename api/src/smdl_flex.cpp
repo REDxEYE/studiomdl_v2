@@ -280,27 +280,14 @@ namespace {
         CombinationOf(desc).rules.push_back({kind, flex, expression ? expression : ""});
         return Ok(model);
     }
-}
 
-namespace smdl {
-namespace detail {
-
-// ---------------------------------------------------------------------------------------------------------------
-// Model-wide
-// ---------------------------------------------------------------------------------------------------------------
-FlexControllerId ModelFlexApi::addFlexController(std::string_view groupView, std::string_view nameView, float min,
-                                                 float max) {
-    const std::string groupStorage(groupView);
-    const char *group = groupStorage.c_str();
-    const std::string nameStorage(nameView);
-    const char *name = nameStorage.c_str();
-    smdl_model *model = this->model();
-    smdl_flex_controller_id result = SMDL_NO_ID;
-    smdl_flex_controller_id *out_id = &result;
-    RunBody(model, [&] {
-        if (const auto status = CheckName(*model, name, "flex controller name"))
+    // flexcontroller <group> range <min> <max> <name>; `mesh` = a line of that mesh's $model block, null = model-wide
+    smdl_status AddFlexController(smdl_model *model, const smdl_mesh *mesh, std::string_view groupView,
+                                  std::string_view nameView, float min, float max, smdl_flex_controller_id &out_id) {
+        const std::string group(groupView), name(nameView);
+        if (const auto status = CheckName(*model, name.c_str(), "flex controller name"))
             return status;
-        if (const auto status = CheckName(*model, group, "flex controller group"))
+        if (const auto status = CheckName(*model, group.c_str(), "flex controller group"))
             return status;
         if (!std::isfinite(min) || !std::isfinite(max))
             return Fail(model, SMDL_ERROR_INVALID_ARGUMENT, "flex controller '{}': range is not finite", name);
@@ -309,11 +296,23 @@ FlexControllerId ModelFlexApi::addFlexController(std::string_view groupView, std
             return Fail(model, SMDL_ERROR_DUPLICATE_NAME, "flex controller '{}' exists already", name);
         if (flex.controllers.size() >= MAXSTUDIOFLEXCTRL)
             return Fail(model, SMDL_ERROR_LIMIT, "too many flex controllers (at most {})", MAXSTUDIOFLEXCTRL);
-        flex.controllers.push_back({group, name, min, max});
-        if (out_id)
-            *out_id = static_cast<uint32_t>(flex.controllers.size() - 1);
+        flex.controllers.push_back({group, name, min, max, mesh});
+        out_id = static_cast<uint32_t>(flex.controllers.size() - 1);
         return Ok(model);
-    });
+    }
+}
+
+namespace smdl {
+namespace detail {
+
+// ---------------------------------------------------------------------------------------------------------------
+// Model-wide
+// ---------------------------------------------------------------------------------------------------------------
+FlexControllerId ModelFlexApi::addFlexController(std::string_view group, std::string_view name, float min,
+                                                 float max) {
+    smdl_model *model = this->model();
+    smdl_flex_controller_id result = SMDL_NO_ID;
+    RunBody(model, [&] { return AddFlexController(model, nullptr, group, name, min, max, result); });
     return result;
 }
 
@@ -523,6 +522,15 @@ EyeballId MeshFlexApi::addEyeball(std::string_view nameView, BoneId bone, const 
             *out_eyeball = static_cast<uint32_t>(desc.eyeballs.size() - 1);
         return Ok(model);
     });
+    return result;
+}
+
+FlexControllerId MeshFlexApi::addFlexController(std::string_view group, std::string_view name, float min,
+                                                float max) const {
+    smdl_mesh *mesh = this->mesh();
+    smdl_model *model = mesh->model;
+    smdl_flex_controller_id result = SMDL_NO_ID;
+    RunBody(model, [&] { return AddFlexController(model, mesh, group, name, min, max, result); });
     return result;
 }
 
@@ -1084,6 +1092,19 @@ SMDL_API smdl_status smdl_mesh_add_eyeball(smdl_mesh *mesh, const char *name, sm
                                                       diameter, z_angle_degrees, pupil_scale);
         if (out_eyeball)
             *out_eyeball = id;
+    });
+}
+
+SMDL_API smdl_status smdl_mesh_add_flex_controller(smdl_mesh *mesh, const char *group, const char *name, float min,
+                                                   float max, smdl_flex_controller_id *out_id) {
+    if (out_id)
+        *out_id = SMDL_NO_ID;
+    if (!OwnedMesh(mesh))
+        return SMDL_ERROR_INVALID_ARGUMENT;
+    return CallCpp(mesh->model, [&] {
+        const uint32_t id = MeshView(mesh).addFlexController(group ? group : "", name ? name : "", min, max);
+        if (out_id)
+            *out_id = id;
     });
 }
 

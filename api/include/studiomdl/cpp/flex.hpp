@@ -65,6 +65,12 @@ namespace detail {
         EyeballId addEyeball(std::string_view name, BoneId bone, const Vec3 &position, std::string_view material,
                              float diameter, float zAngleDegrees = 0.0f, float pupilScale = 1.0f) const;
 
+        // flexcontroller <group> range <min> <max> <name> inside this mesh's $model block: a model controller like
+        // Model::addFlexController, created before the mesh's DMX controls bind theirs (eyelid controls find
+        // eyes_updown only if it exists by then)
+        FlexControllerId addFlexController(std::string_view group, std::string_view name, float min = 0.0f,
+                                           float max = 1.0f) const;
+
         // flex <name> frame <shape> (ShapeId, or NoId for the base shape)
         FlexKeyId addFlex(std::string_view name, ShapeId shape) const;
 

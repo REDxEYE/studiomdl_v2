@@ -1820,6 +1820,14 @@ $includemodel "api/none.mdl"
 
 $body "combo" "src/combo.dmx"
 ''')
+    qc_file("combo_eyes", "combo.qc with the eye controllers in its $model block, before the eyelid control binds eyes_updown", '''
+$surfaceprop "flesh"
+$includemodel "api/none.mdl"
+
+$model "combo" "src/combo.dmx" {
+	flexcontroller eyes range -45 45 eyes_updown eyes_rightleft
+}
+''')
     qc_file("combo_rules", "DMX combination operator with flex rules (advanced flex): controllers with ranges, expressions", '''
 $surfaceprop "flesh"
 $includemodel "api/none.mdl"

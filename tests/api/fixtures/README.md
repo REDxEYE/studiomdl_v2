@@ -66,6 +66,7 @@ Warning count = lines starting with `WARNING` in the compile log of the referenc
 | `jiggle.qc` | `$jigglebone` `is_flexible` (+ `has_base_spring`) and `is_rigid` on a skinned chain | `jiggle.{mdl,vvd,dx90.vtx}` | 0 |
 | `flex.qc` | old-style VTA flexes (`flexfile`, `defaultflex`, `flex`, `flexpair`), `flexcontroller`, `localvar` + `%` rules, `mouth`, `eyeball`, `eyelid` | `flex.{mdl,vvd,dx90.vtx}` | 0 |
 | `combo.qc` | `$body` of `src/combo.dmx`: DmeCombinationOperator with a 2-way, a stereo, a 1-way, an n-way and an eyelid control, corrective shapes (`smile_jaw`, `browUp_smile`), a dominator, per-vertex balance | `combo.{mdl,vvd,dx90.vtx}` | 0 |
+| `combo_eyes.qc` | `combo.qc` as a `$model` whose block declares `eyes_updown` / `eyes_rightleft` (the eyelid control's rules read `eyes_updown`) | `combo_eyes.{mdl,vvd,dx90.vtx}` | 0 |
 | `combo_rules.qc` | `$body` of `src/combo_rules.dmx`: the same with "advanced flex" (DmeFlexRules: expression, pass-through, local variable) | `combo_rules.{mdl,vvd,dx90.vtx}` | 0 |
 | `vca.qc` | `$model` `vcafile "src/face.vta"` (vertex cache animation) | `vca.{mdl,vvd,dx90.vtx}` | 0 |
 

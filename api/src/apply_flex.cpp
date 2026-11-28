@@ -550,6 +550,14 @@ void BuildShapeAnimations(StudioMdlState &, ApplyState &, const smdl_geometry &g
 
 void ApplyMeshFlex(StudioMdlState &ctx, ApplyState &state, const smdl_mesh &mesh, s_model_t *pmodel, int imodel) {
     vstd::FunctionTimingRecorder _("API");
+    // `flexcontroller` lines of the $model block: before the source's flex rules bind controllers by name (eyelid
+    // controls look up eyes_updown there)
+    for (const FlexControllerDesc &controller: state.model.flex.controllers) {
+        if (controller.mesh != &mesh)
+            continue;
+        ScopedApplyObject object(state, std::format("flex controller '{}'", controller.name));
+        Check(ApplyFlexController(ctx, controller.group, controller.name, controller.min, controller.max));
+    }
     const auto found = state.model.flex.meshes.find(&mesh);
     if (found == state.model.flex.meshes.end())
         return;
@@ -628,6 +636,8 @@ void ApplyFlex(StudioMdlState &ctx, ApplyState &state) {
     const FlexDesc &flex = state.model.flex;
 
     for (const FlexControllerDesc &controller: flex.controllers) {
+        if (controller.mesh) // applied with its mesh's $model block (ApplyMeshFlex)
+            continue;
         ScopedApplyObject object(state, std::format("flex controller '{}'", controller.name));
         Check(ApplyFlexController(ctx, controller.group, controller.name, controller.min, controller.max));
     }

@@ -197,6 +197,21 @@ SMDL_TEST(combination_equiv_dmx) {
     RequireSameAsQc(model, "combo.qc");
 }
 
+// `flexcontroller` in the $model block: made before the eyelid control's rules, which then read eyes_updown
+SMDL_TEST(combination_equiv_mesh_flex_controllers) {
+    smdl::Model model = ComboModel("api/combo_eyes");
+    smdl::Mesh mesh = AddComboGrid(model);
+    AddComboShapes(mesh.geometry());
+    mesh.geometry().setBalance(ComboBalance());
+    AddComboControls(mesh, false);
+    mesh.addCombinationDominator({"jaw"}, {"smile"});
+    mesh.addFlexController("eyes", "eyes_updown", -45.0f, 45.0f);
+    mesh.addFlexController("eyes", "eyes_rightleft", -45.0f, 45.0f);
+    Require(StatusOf([&] { model.addFlexController("default", "EYES_UPDOWN"); }) == SMDL_ERROR_DUPLICATE_NAME,
+            "mesh controllers share the model's names");
+    RequireSameAsQc(model, "combo_eyes.qc");
+}
+
 // "advanced flex": controllers with ranges, expression, pass-through and local variable rules
 SMDL_TEST(combination_equiv_dmx_flex_rules) {
     smdl::Model model = BuildComboRules();

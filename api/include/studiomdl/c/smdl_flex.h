@@ -99,6 +99,12 @@ SMDL_API smdl_status smdl_mesh_add_eyeball(smdl_mesh *mesh, const char *name, sm
                                            const float position[3], const char *material, float diameter,
                                            float z_angle_degrees, float pupil_scale, uint32_t *out_eyeball);
 
+/* `flexcontroller <group> range <min> <max> <name>` in the mesh's `$model` block: a controller of the model, as
+ * smdl_model_add_flex_controller (same checks and ids), but created with the mesh, before its combination operator's
+ * rules bind controllers by name: an eyelid control finds eyes_updown only if it exists by then. */
+SMDL_API smdl_status smdl_mesh_add_flex_controller(smdl_mesh *mesh, const char *group, const char *name, float min,
+                                                   float max, smdl_flex_controller_id *out_id);
+
 /* `flex <name> frame <n>`: a flex from a shape (SMDL_NO_ID: the base shape). Defaults: position 1, decay 1, no split.
  * Several consecutive calls with the same name make one multi-position flex (set the positions). out_flex_key (may be
  * NULL) is the key index in this mesh, for the setters below. SMDL_ERROR_LIMIT beyond 512 flex keys in the model

@@ -20,6 +20,7 @@ struct FlexControllerDesc {
     std::string name;
     float min = 0.0f;
     float max = 1.0f;
+    const smdl_mesh *mesh = nullptr; // a `flexcontroller` line of this mesh's $model block (smdl_mesh_add_flex_controller)
 };
 
 struct FlexRuleDesc {
