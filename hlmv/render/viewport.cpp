@@ -28,6 +28,7 @@
 #include <QOpenGLWidget>
 #include <QSurfaceFormat>
 #include <QTimer>
+#include <QJsonArray>
 #include <QVector4D>
 #include <QWheelEvent>
 
@@ -64,7 +65,7 @@ struct RenderProgram
 
 // A QOpenGLWidget, not a QOpenGLWindow in a window container: on Wayland with NVIDIA's EGL a desktop-GL QWindow
 // never reaches the screen, while the widget's FBO is composed by the widget stack.
-class ModelViewport final : public QOpenGLWidget, protected QOpenGLFunctions
+class ModelViewport final : public QOpenGLWidget, public ViewportControl, protected QOpenGLFunctions
 {
 public:
     ModelViewport(QString vertexPath, QString fragmentPath, QString modelPath, MdlMesh mesh, bool check, bool checker,
@@ -882,6 +883,7 @@ protected:
     void updateEyes()
     {
         m_eyeStates.resize(m_mesh.eyeballs.size());
+        m_eyeForward.resize(m_mesh.eyeballs.size());
         if (m_mesh.eyeballs.empty())
             return;
         const auto target = eyeViewTarget();
@@ -897,6 +899,7 @@ protected:
             forward = (forward + (eyeball.zoffset + eyeball.zoffset) * right).normalized(); // shift N degrees off the target
             right = QVector3D::crossProduct(forward, up).normalized();
             up = QVector3D::crossProduct(right, forward).normalized();
+            m_eyeForward[i] = forward;
             float scale = 1.0f / eyeball.irisScale;
             if (scale > 0)
                 scale = 1.0f / scale;
@@ -907,6 +910,65 @@ protected:
         }
     }
 
+    static QJsonArray Json(const QVector3D &v) { return {v.x(), v.y(), v.z()}; }
+
+public:
+    void setCamera(float yaw, float pitch, float zoom, QVector3D pan) override
+    {
+        m_yaw = std::remainder(yaw, 6.2831853f);
+        m_pitch = std::clamp(pitch, -1.55f, 1.55f);
+        if (std::isnormal(zoom))
+            m_zoom = zoom;
+        m_pan = pan;
+        updateCamera();
+    }
+
+    QJsonObject inspect() const override
+    {
+        QJsonObject camera{{"yaw", m_yaw}, {"pitch", m_pitch}, {"zoom", m_zoom}, {"fov", m_fov}, {"pan", Json(m_pan)},
+                           {"eye", Json(m_eye)}, {"target", Json(m_mesh.center + m_pan)}};
+        QJsonArray attachments;
+        for (size_t i = 0; i < m_mesh.attachments.size() && i < size_t(m_mesh.info.attachments.size()); ++i)
+        {
+            const auto &attachment = m_mesh.attachments[i];
+            if (size_t(attachment.bone) >= m_pose.size())
+                continue;
+            const auto world = m_pose[attachment.bone] * attachment.local;
+            attachments.append(QJsonObject{{"name", m_mesh.info.attachments[int(i)]},
+                                           {"bone", m_mesh.info.bones.value(attachment.bone)},
+                                           {"origin", Json(world.column(3).toVector3D())},
+                                           {"x", Json(world.column(0).toVector3D())},
+                                           {"y", Json(world.column(1).toVector3D())},
+                                           {"z", Json(world.column(2).toVector3D())}});
+        }
+        QJsonArray eyes;
+        for (size_t i = 0; i < m_mesh.eyeballs.size() && i < m_eyeForward.size(); ++i)
+        {
+            const auto &eyeball = m_mesh.eyeballs[i];
+            if (size_t(eyeball.bone) >= m_pose.size())
+                continue;
+            eyes.append(QJsonObject{{"bone", m_mesh.info.bones.value(eyeball.bone)},
+                                    {"origin", Json(m_pose[eyeball.bone].map(eyeball.org))},
+                                    {"forward", Json(m_eyeForward[i])}, {"radius", eyeball.radius},
+                                    {"irisScale", eyeball.irisScale}});
+        }
+        QJsonArray controllers;
+        for (size_t i = 0; i < m_mesh.flex.controllers.size(); ++i)
+        {
+            const auto &controller = m_mesh.flex.controllers[i];
+            const float raw = m_settings && i < m_settings->flexRaw.size() ? m_settings->flexRaw[i] : 0.f;
+            controllers.append(QJsonObject{{"name", controller.name}, {"min", controller.min}, {"max", controller.max},
+                                           {"value", raw * (controller.max - controller.min) + controller.min}});
+        }
+        QJsonObject result{{"camera", camera}, {"attachments", attachments}, {"eyes", eyes},
+                           {"flexControllers", controllers}, {"maxEyeDeflection", m_mesh.maxEyeDeflection},
+                           {"bones", int(m_pose.size())}, {"materials", QJsonArray::fromStringList(m_mesh.textures)}};
+        if (!m_mesh.eyeballs.empty() && !m_pose.empty())
+            result.insert("eyeTarget", Json(eyeViewTarget()));
+        return result;
+    }
+
+protected:
     // Draws the batches `draws` selects with one program; without model materials, every visible batch.
     void drawPass(RenderProgram &state, int programIndex, bool specular, const std::function<bool(size_t)> &draws)
     {
@@ -1247,6 +1309,7 @@ private:
     QMatrix4x4 m_view; // model to camera; jiggle bones treat camera motion as model motion, like upstream
     QVector3D m_eye;                   // camera position in model space
     std::vector<EyeState> m_eyeStates; // per MdlMesh::eyeballs, for the current pose and camera
+    std::vector<QVector3D> m_eyeForward; // per MdlMesh::eyeballs, the direction updateEyes aimed it (model space)
     GLsizei m_indexCount = 0;
     std::vector<std::unique_ptr<RenderProgram>> m_programs;
     std::vector<int> m_materialProgram; // program index per MDL texture

@@ -7,6 +7,7 @@
 #include <QMessageBox>
 #include <QSettings>
 
+#include "ipc_viewer.h"
 #include "mdlviewer.h"
 
 namespace
@@ -60,9 +61,15 @@ int main(int argc, char **argv)
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/hlmv/icon1.ico")));
     auto args = app.arguments();
     const bool check = args.removeOne(QStringLiteral("--check"));
-    if (args.size() > 3 || (check && args.size() != 3))
+    QString ipcSocket;
+    if (const auto ipc = args.indexOf(QStringLiteral("--ipc")); ipc > 0 && ipc + 1 < args.size())
     {
-        qCritical("usage: hlmv [<SFM shaders/fxc directory> [model.mdl] [--check]]");
+        ipcSocket = args[ipc + 1];
+        args.remove(ipc, 2);
+    }
+    if (args.size() > 3 || (check && args.size() != 3) || (check && !ipcSocket.isEmpty()))
+    {
+        qCritical("usage: hlmv [<SFM shaders/fxc directory> [model.mdl] [--check | --ipc <socket>]]");
         return 2;
     }
 
@@ -87,6 +94,24 @@ int main(int argc, char **argv)
     {
         qCritical().noquote() << "Shader directory does not exist:" << shaderPath;
         return 2;
+    }
+
+    if (!ipcSocket.isEmpty())
+    {
+        IpcViewer viewer(shaderDirectory.absoluteFilePath());
+        QString error;
+        if (!viewer.Listen(ipcSocket, error))
+        {
+            qCritical().noquote() << "Cannot listen on" << ipcSocket << ':' << error;
+            return 2;
+        }
+        if (args.size() == 3)
+        {
+            const auto loaded = viewer.Handle({{"cmd", "load"}, {"path", args[2]}});
+            if (!loaded.value("ok").toBool())
+                qCritical().noquote() << loaded.value("error").toString();
+        }
+        return app.exec();
     }
 
     MDLViewer viewer(shaderDirectory.absoluteFilePath(), check);

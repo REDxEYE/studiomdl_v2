@@ -9,6 +9,11 @@ Start `hlmv` without arguments to choose the Source Filmmaker installation (or i
 `platform/shaders/fxc` directory). HLMV remembers the selection and prompts again if it becomes invalid.
 An explicit shader directory still overrides the saved location for that launch.
 
+`hlmv <shaders> --ipc <socket> [model.mdl]` opens only the viewport and takes JSON-line commands on a local
+socket (load, render settings, flex controllers, sequences and pose parameters, camera, mouse and wheel input,
+framebuffer screenshots, and a state dump with attachment and eyeball frames); the protocol is described in
+`ipc_viewer.h`.
+
 Backend each item needs: **R** renderer (`render/viewport.cpp`), **A** animation/sequence
 playback, **M** model data (`render/mdl_mesh.cpp`), **P** physics (.phy), **S** sound, **C** compile.
 

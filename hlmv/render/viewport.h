@@ -4,7 +4,9 @@
 #include <memory>
 
 #include <QColor>
+#include <QJsonObject>
 #include <QOpenGLWidget>
+#include <QVector3D>
 
 #include "mdl_mesh.h"
 #include "vmt_patch.h"
@@ -56,6 +58,18 @@ struct ViewportSettings
     int materialRevision = 0;
     // After each (re)build of MDL texture `index`'s material: its load error, or the VMT parameters its shader ignores.
     std::function<void(int index, const QString &error, const QStringList &ignored)> reportMaterial;
+};
+
+// What `hlmv --ipc` drives beyond ViewportSettings; the viewports CreateSfm*Viewport return implement it.
+class ViewportControl
+{
+public:
+    virtual ~ViewportControl() = default;
+    // The orbit camera: yaw / pitch radians of the camera around the model center (yaw 0, pitch 0 looks from +X,
+    // yaw pi/2 from +Y), zoom 1 frames the model, pan offsets the orbit target in model units.
+    virtual void setCamera(float yaw, float pitch, float zoom, QVector3D pan) = 0;
+    // The last drawn frame: camera, attachment and eyeball frames in model space, the eye target, flex controllers.
+    virtual QJsonObject inspect() const = 0;
 };
 
 void ConfigureSfmViewport();
