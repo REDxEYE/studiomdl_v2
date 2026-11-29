@@ -1,29 +1,34 @@
 #include "mdl_jiggle.h"
 #include "studio.h"
 
+#include <algorithm>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <random>
 #include <stdexcept>
-
-#include <QDir>
-#include <QFile>
-#include <QTemporaryDir>
+#include <string>
 
 namespace
 {
+namespace fs = std::filesystem;
+
 void Check(bool ok, const char *message)
 {
     if (!ok)
         throw std::runtime_error(message);
 }
 
-studiohdr_t *Hdr(QByteArray &mdl) { return reinterpret_cast<studiohdr_t *>(mdl.data()); }
-mstudiobone_t *Bone(QByteArray &mdl, int i) { return const_cast<mstudiobone_t *>(Hdr(mdl)->pBone(i)); }
+studiohdr_t *Hdr(std::string &mdl) { return reinterpret_cast<studiohdr_t *>(mdl.data()); }
+const studiohdr_t *Hdr(const std::string &mdl) { return reinterpret_cast<const studiohdr_t *>(mdl.data()); }
+mstudiobone_t *Bone(std::string &mdl, int i) { return const_cast<mstudiobone_t *>(Hdr(mdl)->pBone(i)); }
 
 // Three bones: 0 jiggles (length 5), 1 is plain, 2 has another procedural rule.
-QByteArray Fixture()
+std::string Fixture()
 {
-    const qsizetype bones = sizeof(studiohdr_t), rule = bones + 3 * sizeof(mstudiobone_t);
-    QByteArray mdl(rule + sizeof(JiggleParams), '\0');
+    const size_t bones = sizeof(studiohdr_t), rule = bones + 3 * sizeof(mstudiobone_t);
+    std::string mdl(rule + sizeof(JiggleParams), '\0');
     auto *hdr = Hdr(mdl);
     hdr->id = IDSTUDIOHEADER;
     hdr->version = STUDIO_VERSION;
@@ -42,32 +47,40 @@ QByteArray Fixture()
     return mdl;
 }
 
-void Write(const QString &path, const QByteArray &bytes)
+void Write(const fs::path &path, const std::string &bytes)
 {
-    QFile file(path);
-    Check(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "could not write fixture");
+    std::ofstream file(path, std::ios::binary);
+    Check(file.write(bytes.data(), std::streamsize(bytes.size())).good(), "could not write fixture");
 }
 
-QByteArray Read(const QString &path)
+std::string Read(const fs::path &path)
 {
-    QFile file(path);
-    Check(file.open(QIODevice::ReadOnly), "could not read fixture");
-    return file.readAll();
+    std::ifstream file(path, std::ios::binary);
+    Check(file.is_open(), "could not read fixture");
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
-int32_t Field(const QByteArray &bytes, int offset)
+int32_t Field(const std::string &bytes, int offset)
 {
     int32_t value;
-    std::memcpy(&value, bytes.constData() + offset, 4);
+    std::memcpy(&value, bytes.data() + offset, 4);
     return value;
 }
 
-QByteArray Companion(int size, int offset, int32_t checksum)
+std::string Companion(int size, int offset, int32_t checksum)
 {
-    QByteArray bytes(size, '\0');
+    std::string bytes(size, '\0');
     std::memcpy(bytes.data() + offset, &checksum, 4);
     return bytes;
 }
+
+// A fresh directory under the system temp folder, removed on scope exit.
+struct TempDir
+{
+    fs::path path = fs::temp_directory_path() / ("hlmv_jiggle_test_" + std::to_string(std::random_device{}()));
+    TempDir() { Check(fs::create_directory(path), "temp dir"); }
+    ~TempDir() { std::error_code ec; fs::remove_all(path, ec); }
+};
 }
 
 int main()
@@ -86,12 +99,12 @@ int main()
     Check(!after[0] && after[1] == moved, "rules not moved");
     Check(!HasFlag(Bone(rebuilt, 0)->flags, BoneFlags::AlwaysProcedural) && HasFlag(Bone(rebuilt, 1)->flags, BoneFlags::AlwaysProcedural),
           "always-procedural flags not moved");
-    Check(Hdr(rebuilt)->checksum == MdlChecksum(rebuilt) && Hdr(rebuilt)->checksum != Hdr(const_cast<QByteArray &>(mdl))->checksum,
+    Check(Hdr(rebuilt)->checksum == MdlChecksum(rebuilt) && Hdr(rebuilt)->checksum != Hdr(mdl)->checksum,
           "checksum not recomputed");
 
     // A new rule beside the existing one is appended.
     auto grown = RebuildMdlJiggles(mdl, {{1, moved}});
-    Check(grown.size() == mdl.size() + qsizetype(sizeof(JiggleParams)) && Hdr(grown)->length == grown.size(), "rule not appended");
+    Check(grown.size() == mdl.size() + sizeof(JiggleParams) && size_t(Hdr(grown)->length) == grown.size(), "rule not appended");
     Check(ReadJiggleBones(grown)[0]->length == 5 && ReadJiggleBones(grown)[1] == moved, "appended rule wrong");
 
     bool rejected = false;
@@ -106,33 +119,34 @@ int main()
     Check(rejected, "replaced another procedural rule");
 
     // Saving moves the checksum into the companions that matched, skips stale ones, and needs the .vvd.
-    QTemporaryDir temp;
-    Check(temp.isValid(), "temp dir");
-    const QDir dir(temp.path());
-    const auto old = Hdr(const_cast<QByteArray &>(mdl))->checksum;
-    Write(dir.filePath("test.mdl"), mdl);
-    Write(dir.filePath("test.vvd"), Companion(64, 8, old));
-    Write(dir.filePath("Test.DX90.vtx"), Companion(36, 16, old));
-    Write(dir.filePath("test.sw.vtx"), Companion(36, 16, old + 1));
-    Write(dir.filePath("test.phy"), Companion(16, 12, old));
-    const auto notes = SaveMdlJiggles(dir.filePath("test.mdl"), {{1, moved}});
-    const auto saved = Read(dir.filePath("test.mdl"));
+    const TempDir temp;
+    const auto &dir = temp.path;
+    const auto old = Hdr(mdl)->checksum;
+    Write(dir / "test.mdl", mdl);
+    Write(dir / "test.vvd", Companion(64, 8, old));
+    Write(dir / "Test.DX90.vtx", Companion(36, 16, old));
+    Write(dir / "test.sw.vtx", Companion(36, 16, old + 1));
+    Write(dir / "test.phy", Companion(16, 12, old));
+    const auto mdlPath = (dir / "test.mdl").string();
+    const auto notes = SaveMdlJiggles(mdlPath, {{1, moved}});
+    const auto saved = Read(dir / "test.mdl");
     const auto checksum = Field(saved, 8);
     Check(saved == grown && checksum == MdlChecksum(saved), "MDL not rebuilt");
-    Check(Field(Read(dir.filePath("test.vvd")), 8) == checksum && Field(Read(dir.filePath("Test.DX90.vtx")), 16) == checksum &&
-          Field(Read(dir.filePath("test.phy")), 12) == checksum, "companion checksums not updated");
-    Check(Field(Read(dir.filePath("test.sw.vtx")), 16) == old + 1 && notes.contains(QStringLiteral("skipped stale test.sw.vtx")),
+    Check(Field(Read(dir / "test.vvd"), 8) == checksum && Field(Read(dir / "Test.DX90.vtx"), 16) == checksum &&
+          Field(Read(dir / "test.phy"), 12) == checksum, "companion checksums not updated");
+    Check(Field(Read(dir / "test.sw.vtx"), 16) == old + 1 &&
+              std::ranges::find(notes, "skipped stale test.sw.vtx") != notes.end(),
           "stale companion touched");
 
-    QFile::remove(dir.filePath("test.vvd"));
+    fs::remove(dir / "test.vvd");
     rejected = false;
     try
     {
-        SaveMdlJiggles(dir.filePath("test.mdl"), {{0, std::nullopt}});
+        SaveMdlJiggles(mdlPath, {{0, std::nullopt}});
     }
     catch (const std::runtime_error &)
     {
         rejected = true;
     }
-    Check(rejected && Read(dir.filePath("test.mdl")) == saved, "saved without a .vvd");
+    Check(rejected && Read(dir / "test.mdl") == saved, "saved without a .vvd");
 }

@@ -9,31 +9,15 @@
 #include <stdexcept>
 #include <utility>
 
-#include <QCoreApplication>
-#include <QDebug>
-#include <QDir>
-#include <QFileInfo>
-#include <QElapsedTimer>
-#include <QImage>
-#include <QMatrix4x4>
-#include <QMouseEvent>
-#include <QOpenGLBuffer>
-#include <QOpenGLFunctions>
-#include <QOpenGLFunctions_2_1>
-#include <QPainter>
-#include <QOpenGLVersionFunctionsFactory>
-#include <QOpenGLShaderProgram>
-#include <QQuaternion>
-#include <QOpenGLTexture>
-#include <QOpenGLWidget>
-#include <QSurfaceFormat>
-#include <QTimer>
-#include <QJsonArray>
-#include <QVector4D>
-#include <QWheelEvent>
+#include <chrono>
+#include <cstdio>
+#include <limits>
 
 #include "viewport.h"
 #include "material_system.h"
+#include "render_gl.h"
+#include "tier1_v2/path_utils.hpp"
+#include "tier1_v2/string_utils.hpp"
 #include "studio_anim.h"
 #include "togl/vcs.h"
 
@@ -47,7 +31,7 @@ constexpr float defaultYaw = -0.915f;
 constexpr float defaultPitch = 0.454f;
 constexpr float defaultFov = 65.0f; // HLMV default; frames the model at zoom 1
 
-static float halfFovTan(float degrees) { return std::tan(qDegreesToRadians(degrees) * 0.5f); }
+static float halfFovTan(float degrees) { return std::tan(degreesToRadians(degrees) * 0.5f); }
 
 constexpr Vertex quad[] = {
     {{-0.75f, -0.75f, 0.0f, 1.0f}, {0.0f, 0.0f}},
@@ -63,52 +47,26 @@ struct RenderProgram
     const Shader *shader = nullptr;
 };
 
-// A QOpenGLWidget, not a QOpenGLWindow in a window container: on Wayland with NVIDIA's EGL a desktop-GL QWindow
-// never reaches the screen, while the widget's FBO is composed by the widget stack.
-class ModelViewport final : public QOpenGLWidget, public ViewportControl, protected QOpenGLFunctions
+} // namespace
+
+struct ModelRenderer::Impl
 {
-public:
-    ModelViewport(QString vertexPath, QString fragmentPath, QString modelPath, MdlMesh mesh, bool check, bool checker,
-                  ViewportSettings *settings, QString shaderDirectory = {})
-        : m_vertexPath(std::move(vertexPath)),
-          m_fragmentPath(std::move(fragmentPath)), m_modelPath(std::move(modelPath)),
-          m_shaderDirectory(std::move(shaderDirectory)), m_mesh(std::move(mesh)), m_check(check), m_checker(checker), m_settings(settings)
-    {
-        setWindowTitle(m_modelPath.isEmpty() ? QStringLiteral("SFM shader probe") :
-            QStringLiteral("SFM model preview — ") + QFileInfo(m_modelPath).fileName());
-        resize(640, 480);
-    }
+    using Clock = std::chrono::steady_clock;
+    Impl(Options options, MdlMesh mesh, ViewportSettings *settings)
+        : m_vertexPath(std::move(options.vertexPath)), m_fragmentPath(std::move(options.fragmentPath)),
+          m_modelPath(std::move(options.modelPath)), m_shaderDirectory(std::move(options.shaderDirectory)),
+          m_mesh(std::move(mesh)), m_check(options.check), m_checker(options.checker), m_settings(settings) {}
 
-    ~ModelViewport() override
+    void reportFailure(std::string_view error)
     {
-        if (context())
-        {
-            makeCurrent();
-            m_materials.clear();
-            m_shaders.reset();
-            m_texture.destroy();
-            doneCurrent();
-        }
-    }
-
-protected:
-    // The self-checks finish in paintGL, which the widget stack may run synchronously on first show, before
-    // app.exec() starts; a direct QCoreApplication::exit would then be ignored, so queue it.
-    static void QuitWith(int code)
-    {
-        QMetaObject::invokeMethod(qApp, [code] { QCoreApplication::exit(code); }, Qt::QueuedConnection);
-    }
-
-    void reportFailure(const QString &error)
-    {
-        qCritical().noquote() << error;
-        if (m_settings)
+        std::fprintf(stderr, "%.*s\n", int(error.size()), error.data());
+        if (m_settings && m_settings->reportError)
             m_settings->reportError(error);
         else
-            QuitWith(1);
+            m_exitCode = 1;
     }
 
-    void reportMaterial(size_t index, const QString &error, const QStringList &ignored = {})
+    void reportMaterial(size_t index, std::string_view error, const std::vector<std::string> &ignored = {})
     {
         if (m_settings && m_settings->reportMaterial)
             m_settings->reportMaterial(int(index), error, ignored);
@@ -116,17 +74,17 @@ protected:
 
     void markMissing(std::unique_ptr<Material> &material, size_t index, const char *error)
     {
-        qWarning().noquote() << "Using pink/black checker for" << m_mesh.textures[index] << ':' << error;
+        std::fprintf(stderr, "Using pink/black checker for %s: %s\n", m_mesh.textures[index].c_str(), error);
         material = std::make_unique<Material>();
-        reportMaterial(index, QString::fromUtf8(error));
+        reportMaterial(index, error);
     }
 
     // Loads MDL texture `index`'s material with `edits` and the program it draws with; throws std::runtime_error.
     std::unique_ptr<Material> loadMaterial(size_t index, const MaterialEdits &edits)
     {
         auto material = LoadMaterial(*m_shaders, m_modelPath, m_mesh.textures[index], m_mesh.materialPaths, m_textureCache, edits);
-        if (glGetError() != GL_NO_ERROR)
-            throw std::runtime_error((m_mesh.textures[index] + QStringLiteral(": OpenGL texture upload failed")).toStdString());
+        if (hlmv_gl::glGetError() != GL_NO_ERROR)
+            throw std::runtime_error(m_mesh.textures[index] + ": OpenGL texture upload failed");
         return material;
     }
 
@@ -161,15 +119,8 @@ protected:
         for (const auto &material : m_materials)
             if (material && material->HasTimeVaryingProxies())
                 m_animatedMaterials.push_back(material.get());
-        if (m_check || m_animatedMaterials.empty() || m_materialClock.isValid())
-            return;
-        m_materialClock.start();
-        if (!m_settings || !m_settings->animation)
-        {
-            auto *timer = new QTimer(this);
-            connect(timer, &QTimer::timeout, this, qOverload<>(&ModelViewport::update));
-            timer->start(16);
-        }
+        if (!m_check && !m_animatedMaterials.empty() && !m_materialClock)
+            m_materialClock = Clock::now();
     }
 
     // Materials tab edits: rebuilds every material whose edits changed; a failed rebuild keeps the previous material.
@@ -193,19 +144,18 @@ protected:
             }
             catch (const std::exception &error)
             {
-                reportMaterial(i, QString::fromUtf8(error.what()));
+                reportMaterial(i, error.what());
             }
         }
         collectAnimatedMaterials();
     }
 
-    void initializeGL() override
+    void initialize()
     {
-        initializeOpenGLFunctions();
-        glFrontFace(GL_CW); // Source culls D3D-style: counter-clockwise triangles are back faces
+        hlmv_gl::glFrontFace(GL_CW); // Source culls D3D-style: counter-clockwise triangles are back faces
         if (!m_vertices.create() || !m_vertices.bind())
         {
-            reportFailure(QStringLiteral("Could not allocate SFM geometry"));
+            reportFailure("Could not allocate SFM geometry");
             return;
         }
         if (m_mesh.indices.empty())
@@ -226,17 +176,17 @@ protected:
             const auto &vertices = skinned ? m_skinnedVertices : m_mesh.vertices;
             const auto &indices = m_mesh.indices; // kept to list the selected submodels' vertices for normal overlays
             if (skinned || !m_mesh.flex.flexes.empty())
-                m_vertices.setUsagePattern(QOpenGLBuffer::DynamicDraw);
+                m_vertices.setUsagePattern(GlBuffer::DynamicDraw);
             m_vertices.allocate(vertices.data(), int(vertices.size() * sizeof(Vertex)));
             if (!m_indices.create() || !m_indices.bind())
             {
-                reportFailure(QStringLiteral("Could not bind MDL triangle indices"));
+                reportFailure("Could not bind MDL triangle indices");
                 return;
             }
             m_indices.allocate(indices.data(), int(indices.size() * sizeof(uint32_t)));
             m_indices.release();
             m_indexCount = GLsizei(indices.size());
-            qInfo() << "Loaded MDL:" << vertices.size() << "vertices," << m_indexCount / 3 << "triangles";
+            std::fprintf(stderr, "Loaded MDL: %zu vertices, %d triangles\n", vertices.size(), m_indexCount / 3);
         }
         m_vertices.release();
 
@@ -260,15 +210,19 @@ protected:
                     {
                         material = loadMaterial(index, {});
                         const auto &base = material->Resolve(material->base);
-                        qInfo().noquote() << "Loaded material:" << m_mesh.textures[index] << "base" << base.width() << 'x' << base.height();
-                        if (!material->ignored.isEmpty())
-                            qWarning().noquote() << "Not applied in" << m_mesh.textures[index] << ':'
-                                                 << material->ignored.join(QStringLiteral(", "));
+                        std::fprintf(stderr, "Loaded material: %s base %d x %d\n", m_mesh.textures[index].c_str(), base.width(), base.height());
+                        if (!material->ignored.empty())
+                        {
+                            std::fprintf(stderr, "Not applied in %s:", m_mesh.textures[index].c_str());
+                            for (const auto &key : material->ignored)
+                                std::fprintf(stderr, " %s", key.c_str());
+                            std::fputc('\n', stderr);
+                        }
                         reportMaterial(index, {}, material->ignored);
                     }
                     catch (const std::runtime_error &error)
                     {
-                        if (m_shaderDirectory.isEmpty())
+                        if (m_shaderDirectory.empty())
                             throw;
                         markMissing(material, index, error.what());
                     }
@@ -276,32 +230,38 @@ protected:
             }
             catch (const std::exception &error)
             {
-                reportFailure(QString::fromUtf8(error.what()));
+                reportFailure(error.what());
                 return;
             }
         }
         else
         {
-            QImage image(m_indexCount ? 64 : 2, m_indexCount ? 64 : 1, QImage::Format_RGBA8888);
+            const int width = m_indexCount ? 64 : 2, height = m_indexCount ? 64 : 1;
+            std::vector<RenderColor> pixels(size_t(width) * height);
             if (m_indexCount)
             {
-                for (int y = 0; y < image.height(); ++y)
-                    for (int x = 0; x < image.width(); ++x)
-                        image.setPixelColor(x, y, ((x / 8) + (y / 8)) % 2 ? QColor(225, 170, 85) : QColor(94, 126, 154));
+                for (int y = 0; y < height; ++y)
+                    for (int x = 0; x < width; ++x)
+                        pixels[y * width + x] = ((x / 8) + (y / 8)) % 2 ? RenderColor{225, 170, 85} : RenderColor{94, 126, 154};
             }
             else
             {
-                image.setPixelColor(0, 0, Qt::red);
-                image.setPixelColor(1, 0, Qt::green);
+                pixels[0] = {255, 0, 0};
+                pixels[1] = {0, 255, 0};
             }
-            m_texture.setData(image, QOpenGLTexture::DontGenerateMipMaps);
-            m_texture.setMinMagFilters(QOpenGLTexture::Nearest, QOpenGLTexture::Nearest);
-            m_texture.setWrapMode(m_indexCount ? QOpenGLTexture::Repeat : QOpenGLTexture::ClampToEdge);
+            m_texture.initialize(width, height);
+            m_texture.bind();
+            hlmv_gl::glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+            hlmv_gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            hlmv_gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            hlmv_gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, m_indexCount ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+            hlmv_gl::glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, m_indexCount ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+            m_texture.release();
         }
         try
         {
             m_materialProgram.assign(m_materials.size(), -1);
-            if (m_shaderDirectory.isEmpty())
+            if (m_shaderDirectory.empty())
             {
                 // Standalone probe: one program from the given GLSL files, driven by the materials' common shader.
                 const auto first = std::ranges::find_if(m_materials, [](const auto &m) { return m != nullptr; });
@@ -350,7 +310,7 @@ protected:
         }
         catch (const std::exception &error)
         {
-            reportFailure(QString::fromUtf8(error.what()));
+            reportFailure(error.what());
         }
     }
 
@@ -364,12 +324,12 @@ protected:
         if (!shader)
         {
             // Independent of the VCS archive: even a failed shader pair can show the affected mesh.
-            program.addShaderFromSourceCode(QOpenGLShader::Vertex,
+            program.addShaderFromSourceCode(GlProgram::Vertex,
                 "#version 120\n"
                 "attribute vec4 v0; attribute vec2 v3; varying vec2 uv; uniform vec4 vc[12];\n"
                 "void main() { float w = dot(vc[11], v0); uv = v3;\n"
                 "gl_Position = vec4(dot(vc[8], v0), -dot(vc[9], v0), 2.0 * dot(vc[10], v0) - w, w); }\n");
-            program.addShaderFromSourceCode(QOpenGLShader::Fragment,
+            program.addShaderFromSourceCode(GlProgram::Fragment,
                 "#version 120\n"
                 "varying vec2 uv;\n"
                 "void main() { vec2 cell = floor(uv * 2.0); float pink = mod(cell.x + cell.y, 2.0);\n"
@@ -377,23 +337,23 @@ protected:
         }
         else if (!combo)
         {
-            program.addShaderFromSourceFile(QOpenGLShader::Vertex, m_vertexPath);
-            program.addShaderFromSourceFile(QOpenGLShader::Fragment, m_fragmentPath);
+            program.addShaderFromSourceFile(GlProgram::Vertex, m_vertexPath);
+            program.addShaderFromSourceFile(GlProgram::Fragment, m_fragmentPath);
         }
         else
         {
-            const auto add = [&](QOpenGLShader::ShaderType stage, const std::string &name, uint32_t s, uint32_t d) {
-                const auto path = QDir(m_shaderDirectory).filePath(QString::fromStdString(name + ".vcs"));
-                const auto text = togl::LoadVcsShader(std::filesystem::path(path.toStdU16String()), s, d);
+            const auto add = [&](GlProgram::Stage stage, const std::string &name, uint32_t s, uint32_t d) {
+                const auto path = vstd::paths::to_fs(m_shaderDirectory) / (name + ".vcs");
+                const auto text = togl::LoadVcsShader(path, s, d);
                 if (!program.addShaderFromSourceCode(stage, text.c_str()))
-                    throw std::runtime_error(program.log().toStdString());
-                qInfo().noquote() << "Loaded VCS:" << QString::fromStdString(name) << "static" << s << "dynamic" << d;
+                    throw std::runtime_error(program.log());
+                std::fprintf(stderr, "Loaded VCS: %s static %u dynamic %u\n", name.c_str(), s, d);
             };
-            add(QOpenGLShader::Vertex, combo->vs, combo->vsStatic, combo->vsDynamic);
-            add(QOpenGLShader::Fragment, combo->ps, combo->psStatic, combo->psDynamic);
+            add(GlProgram::Vertex, combo->vs, combo->vsStatic, combo->vsDynamic);
+            add(GlProgram::Fragment, combo->ps, combo->psStatic, combo->psDynamic);
         }
-        if (program.shaders().size() != 2 || !program.link() || !program.bind())
-            throw std::runtime_error(("Shader setup failed: " + program.log()).toStdString());
+        if (program.shaderCount() != 2 || !program.link() || !program.bind())
+            throw std::runtime_error("Shader setup failed: " + program.log());
         if (!shader)
         {
             state.program.position = program.attributeLocation("v0");
@@ -415,86 +375,73 @@ protected:
         program.release();
     }
 
-    void mousePressEvent(QMouseEvent *event) override { m_mouse = event->position(); }
-
-    void mouseMoveEvent(QMouseEvent *event) override
+    bool drag(Drag mode, float dx, float dy)
     {
         if (!m_indexCount)
-            return;
-        const auto delta = event->position() - m_mouse;
-        m_mouse = event->position();
-        if ((event->buttons() & Qt::LeftButton) && (event->modifiers() & Qt::ControlModifier))
+            return false;
+        if (mode == Drag::Light)
         {
             // HLMV Ctrl+LMB: one degree per pixel, yaw around up, pitch around the screen's horizontal axis.
-            const auto right = QVector3D::crossProduct(QVector3D(0, 0, 1), cameraDirection()).normalized();
-            m_lightDirection = (QQuaternion::fromAxisAndAngle(right, -float(delta.y())) *
-                                QQuaternion::fromAxisAndAngle(0, 0, 1, float(delta.x()))).rotatedVector(m_lightDirection).normalized();
+            const auto right = Vec3::crossProduct(Vec3(0, 0, 1), cameraDirection()).normalized();
+            m_lightDirection = (Quat::fromAxisAndAngle(right, -dy) *
+                                Quat::fromAxisAndAngle(0, 0, 1, dx)).rotatedVector(m_lightDirection).normalized();
         }
-        else if (event->buttons() & Qt::LeftButton)
+        else if (mode == Drag::Orbit)
         {
-            m_yaw = std::remainder(m_yaw - float(delta.x()) * 0.01f, 6.2831853f);
-            m_pitch = std::clamp(m_pitch + float(delta.y()) * 0.01f, -1.55f, 1.55f);
-        }
-        else if (event->buttons() & (Qt::MiddleButton | Qt::RightButton))
-        {
-            const auto offset = cameraDirection();
-            const auto right = QVector3D::crossProduct(QVector3D(0, 0, 1), offset).normalized();
-            const auto up = QVector3D::crossProduct(offset, right);
-            // World units per pixel at the orbit target, so the model follows the cursor.
-            const float scale = 2.2f * m_mesh.radius * m_zoom * halfFovTan(m_fov) / halfFovTan(defaultFov) /
-                                std::max(1, std::min(width(), height()));
-            m_pan += (right * -float(delta.x()) + up * float(delta.y())) * scale;
+            m_yaw = std::remainder(m_yaw - dx * 0.01f, 6.2831853f);
+            m_pitch = std::clamp(m_pitch + dy * 0.01f, -1.55f, 1.55f);
         }
         else
-            return;
-        updateCamera();
+        {
+            const auto offset = cameraDirection();
+            const auto right = Vec3::crossProduct(Vec3(0, 0, 1), offset).normalized();
+            const auto up = Vec3::crossProduct(offset, right);
+            const float scale = 2.2f * m_mesh.radius * m_zoom * halfFovTan(m_fov) / halfFovTan(defaultFov) /
+                                std::max(1, std::min(m_width, m_height));
+            m_pan += (right * -dx + up * dy) * scale;
+        }
+        m_cameraDirty = true;
+        return true;
     }
 
-    void wheelEvent(QWheelEvent *event) override
+    bool wheel(float angleDelta)
     {
         if (!m_indexCount)
-            return;
+            return false;
         // Uncapped; only reject values the projection cannot represent.
-        if (const float zoom = m_zoom * std::exp(-event->angleDelta().y() / 960.0f); std::isnormal(zoom) && std::isnormal(m_mesh.radius * zoom))
+        if (const float zoom = m_zoom * std::exp(-angleDelta / 960.0f); std::isnormal(zoom) && std::isnormal(m_mesh.radius * zoom))
             m_zoom = zoom;
-        updateCamera();
+        m_cameraDirty = true;
+        return true;
     }
 
-    void resizeGL(int, int) override { m_cameraDirty = true; }
-
-    QVector3D cameraDirection() const
+    Vec3 cameraDirection() const
     {
         const auto horizontal = std::cos(m_pitch);
         return {std::cos(m_yaw) * horizontal, std::sin(m_yaw) * horizontal, std::sin(m_pitch)};
     }
 
-    void updateCamera()
-    {
-        m_cameraDirty = true;
-        update();
-    }
-
     void uploadCamera()
     {
-        if (!m_cameraDirty || !m_indexCount || width() <= 0 || height() <= 0)
+        if (!m_cameraDirty || !m_indexCount || m_width <= 0 || m_height <= 0)
             return;
         m_cameraDirty = false;
         const auto radius = m_mesh.radius;
         const auto target = m_mesh.center + m_pan;
         // HLMV's PerspectiveX: the FOV spans the viewport width.
         const float tanX = halfFovTan(m_fov);
-        const float tanY = tanX * float(height()) / float(width());
+        const float tanY = tanX * float(m_height) / float(m_width);
         // Like HLMV, the distance ignores the FOV: a wider lens shows the model smaller.
-        const float distance = 1.1f * radius * m_zoom / (halfFovTan(defaultFov) * std::min(1.0f, float(height()) / float(width())));
+        const float distance = 1.1f * radius * m_zoom / (halfFovTan(defaultFov) * std::min(1.0f, float(m_height) / float(m_width)));
         const auto eye = target + cameraDirection() * distance;
         const float reach = m_pan.length() + 2 * radius;
         const float zNear = std::max(distance - reach, distance * 0.01f);
-        QMatrix4x4 view, projection;
-        view.lookAt(eye, target, QVector3D(0, 0, 1));
+        Mat4 view, projection;
+        view.lookAt(eye, target, Vec3(0, 0, 1));
         projection.frustum(-zNear * tanX, zNear * tanX, -zNear * tanY, zNear * tanY, zNear, distance + reach);
         m_mvp = projection * view;
         m_view = view;
-        const QVector4D rows[] = {m_mvp.row(0), -m_mvp.row(1), (m_mvp.row(2) + m_mvp.row(3)) * 0.5f, m_mvp.row(3)};
+        const Vec4 rows[] = {m_mvp.row(0), -m_mvp.row(1), (m_mvp.row(2) + m_mvp.row(3)) * 0.5f, m_mvp.row(3)};
         for (const auto &slot : m_programs)
         {
             auto &program = slot->program.gl;
@@ -508,19 +455,18 @@ protected:
     void drawScene(bool specular)
     {
         m_drawCalls = 0;
-        const auto background = m_settings ? m_settings->background : QColor(Qt::black);
-        glClearColor(background.redF(), background.greenF(), background.blueF(), 1);
+        const auto background = m_settings ? m_settings->background : RenderColor{};
+        hlmv_gl::glClearColor(background.redF(), background.greenF(), background.blueF(), 1);
         if (m_indexCount)
-            glEnable(GL_DEPTH_TEST);
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            hlmv_gl::glEnable(GL_DEPTH_TEST);
+        hlmv_gl::glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        hlmv_gl::glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         // Source shaders write depth or material alpha to dest alpha (eye shaders: c29.w * depth); the viewer
         // shows the window opaque, and premultiplied readback (screenshots) would turn those pixels black.
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
-        auto *gl21 = m_settings && m_settings->wireframe
-            ? QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_2_1>(context()) : nullptr;
-        if (gl21)
-            gl21->glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+        hlmv_gl::glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+        const bool wireframe = m_settings && m_settings->wireframe;
+        if (wireframe)
+            hlmv_gl::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
         uploadCamera();
         updateEyes();
         // studiorender's R_StudioRenderModel: opaque meshes first (grouped by program here), then the translucent ones
@@ -549,14 +495,13 @@ protected:
                      [&](size_t b) { return b >= first && b < last && translucent(b) && programOf(b) == program; });
             first = last;
         }
-        if (gl21)
-            gl21->glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        if (wireframe)
+            hlmv_gl::glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
         if (m_indexCount && m_settings && anyOverlay())
-            if (auto *debugGl = gl21 ? gl21 : QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_2_1>(context()))
-                drawOverlays(*debugGl);
+            drawOverlays();
         if (m_indexCount)
-            glDisable(GL_DEPTH_TEST);
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+            hlmv_gl::glDisable(GL_DEPTH_TEST);
+        hlmv_gl::glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     }
 
     bool anyOverlay() const
@@ -567,31 +512,31 @@ protected:
                s.highlightHitbox >= 0;
     }
 
-    void drawOverlays(QOpenGLFunctions_2_1 &gl)
+    void drawOverlays()
     {
-        gl.glMatrixMode(GL_PROJECTION);
-        gl.glPushMatrix();
-        gl.glLoadMatrixf(m_mvp.constData());
-        gl.glMatrixMode(GL_MODELVIEW);
-        gl.glPushMatrix();
-        gl.glLoadIdentity();
-        glDepthMask(GL_FALSE);
+        hlmv_gl::glMatrixMode(GL_PROJECTION);
+        hlmv_gl::glPushMatrix();
+        hlmv_gl::glLoadMatrixf(m_mvp.constData());
+        hlmv_gl::glMatrixMode(GL_MODELVIEW);
+        hlmv_gl::glPushMatrix();
+        hlmv_gl::glLoadIdentity();
+        hlmv_gl::glDepthMask(GL_FALSE);
 
         if (m_settings->wireframeOverlay && !m_settings->wireframe)
         {
             m_vertices.bind();
             m_indices.bind();
-            gl.glEnableClientState(GL_VERTEX_ARRAY);
-            gl.glVertexPointer(4, GL_FLOAT, sizeof(Vertex), nullptr);
-            gl.glColor3f(1, 1, 1);
+            hlmv_gl::glEnableClientState(GL_VERTEX_ARRAY);
+            hlmv_gl::glVertexPointer(4, GL_FLOAT, sizeof(Vertex), nullptr);
+            hlmv_gl::glColor3f(1, 1, 1);
             // Pull coplanar lines forward without showing edges behind the model.
-            gl.glPolygonOffset(-1, -1);
-            gl.glEnable(GL_POLYGON_OFFSET_LINE);
-            gl.glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+            hlmv_gl::glPolygonOffset(-1, -1);
+            hlmv_gl::glEnable(GL_POLYGON_OFFSET_LINE);
+            hlmv_gl::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
             drawVisibleBatches();
-            gl.glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-            gl.glDisable(GL_POLYGON_OFFSET_LINE);
-            gl.glDisableClientState(GL_VERTEX_ARRAY);
+            hlmv_gl::glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+            hlmv_gl::glDisable(GL_POLYGON_OFFSET_LINE);
+            hlmv_gl::glDisableClientState(GL_VERTEX_ARRAY);
             m_indices.release();
             m_vertices.release();
         }
@@ -599,30 +544,30 @@ protected:
         if (m_settings->showOriginAxis)
         {
             const float length = m_settings->originAxisLength;
-            gl.glBegin(GL_LINES);
-            gl.glColor3f(1, 0, 0);
-            gl.glVertex3f(0, 0, 0);
-            gl.glVertex3f(length, 0, 0);
-            gl.glColor3f(0, 1, 0);
-            gl.glVertex3f(0, 0, 0);
-            gl.glVertex3f(0, length, 0);
-            gl.glColor3f(0, 0, 1);
-            gl.glVertex3f(0, 0, 0);
-            gl.glVertex3f(0, 0, length);
-            gl.glEnd();
+            hlmv_gl::glBegin(GL_LINES);
+            hlmv_gl::glColor3f(1, 0, 0);
+            hlmv_gl::glVertex3f(0, 0, 0);
+            hlmv_gl::glVertex3f(length, 0, 0);
+            hlmv_gl::glColor3f(0, 1, 0);
+            hlmv_gl::glVertex3f(0, 0, 0);
+            hlmv_gl::glVertex3f(0, length, 0);
+            hlmv_gl::glColor3f(0, 0, 1);
+            hlmv_gl::glVertex3f(0, 0, 0);
+            hlmv_gl::glVertex3f(0, 0, length);
+            hlmv_gl::glEnd();
         }
 
         const auto &s = *m_settings;
         if (s.showNormals || (s.showTangents && m_mesh.hasTangents))
             updateDrawnVertices();
-        const auto vertex = [&](const QVector3D &p) { gl.glVertex3f(p.x(), p.y(), p.z()); };
-        const auto line = [&](const QVector3D &from, const QVector3D &to) { vertex(from); vertex(to); };
+        const auto vertex = [&](const Vec3 &p) { hlmv_gl::glVertex3f(p.x(), p.y(), p.z()); };
+        const auto line = [&](const Vec3 &from, const Vec3 &to) { vertex(from); vertex(to); };
         // HLMV's drawTransform: the matrix axes in red, green and blue.
-        const auto axes = [&](const QMatrix4x4 &m, float length) {
+        const auto axes = [&](const Mat4 &m, float length) {
             const auto origin = m.column(3).toVector3D();
             for (int axis = 0; axis < 3; ++axis)
             {
-                gl.glColor3f(axis == 0, axis == 1, axis == 2);
+                hlmv_gl::glColor3f(axis == 0, axis == 1, axis == 2);
                 line(origin, origin + m.column(axis).toVector3D().normalized() * length);
             }
         };
@@ -632,32 +577,32 @@ protected:
             // shortcut: immediate-mode lines every frame; cache a line buffer if dense models get slow.
             const auto &vertices = currentVertices();
             const float length = s.originAxisLength * 0.1f;
-            gl.glBegin(GL_LINES);
+            hlmv_gl::glBegin(GL_LINES);
             for (const auto index : m_drawnVertices)
             {
                 const auto &v = vertices[index];
-                const QVector3D position(v.position[0], v.position[1], v.position[2]);
-                const QVector3D normal(v.normal[0], v.normal[1], v.normal[2]);
+                const Vec3 position(v.position[0], v.position[1], v.position[2]);
+                const Vec3 normal(v.normal[0], v.normal[1], v.normal[2]);
                 if (s.showNormals)
                 {
-                    gl.glColor3f(0, 0, 1);
+                    hlmv_gl::glColor3f(0, 0, 1);
                     line(position, position + normal * length);
                 }
                 if (s.showTangents && m_mesh.hasTangents)
                 {
-                    const QVector3D tangent(v.tangent[0], v.tangent[1], v.tangent[2]);
-                    gl.glColor3f(1, 0, 0);
+                    const Vec3 tangent(v.tangent[0], v.tangent[1], v.tangent[2]);
+                    hlmv_gl::glColor3f(1, 0, 0);
                     line(position, position + tangent * length);
-                    gl.glColor3f(0, 1, 0);
-                    line(position, position + QVector3D::crossProduct(normal, tangent) * (v.tangent[3] * length));
+                    hlmv_gl::glColor3f(0, 1, 0);
+                    line(position, position + Vec3::crossProduct(normal, tangent) * (v.tangent[3] * length));
                 }
             }
-            gl.glEnd();
+            hlmv_gl::glEnd();
         }
 
         // Skeleton overlays show through the mesh, like HLMV's debug materials.
-        glDisable(GL_DEPTH_TEST);
-        gl.glBegin(GL_LINES);
+        hlmv_gl::glDisable(GL_DEPTH_TEST);
+        hlmv_gl::glBegin(GL_LINES);
         const auto &sets = m_settings->hitboxSets;
         const int highlight = s.highlightHitbox;
         if ((s.showHitboxes || highlight >= 0) && s.hitboxSet >= 0 && size_t(s.hitboxSet) < sets.size())
@@ -673,17 +618,17 @@ protected:
                 // HLMV dims every box but the highlighted one.
                 const float dim = highlight >= 0 && size_t(highlight) != i ? 0.6f : 1.0f;
                 const auto *color = hullColor[(box.group % 8 + 8) % 8];
-                gl.glColor3f(color[0] * dim, color[1] * dim, color[2] * dim);
+                hlmv_gl::glColor3f(color[0] * dim, color[1] * dim, color[2] * dim);
                 // Source AngleMatrix: yaw about Z, then pitch about Y, then roll about X.
-                QMatrix4x4 transform = m_pose[box.bone];
+                Mat4 transform = m_pose[box.bone];
                 transform.rotate(box.angles.y(), 0, 0, 1);
                 transform.rotate(box.angles.x(), 0, 1, 0);
                 transform.rotate(box.angles.z(), 1, 0, 0);
                 // shortcut: capsules draw as their bounds grown by the radius; draw true capsules if CS:GO models need it.
-                const QVector3D grow(std::max(box.radius, 0.0f), std::max(box.radius, 0.0f), std::max(box.radius, 0.0f));
+                const Vec3 grow(std::max(box.radius, 0.0f), std::max(box.radius, 0.0f), std::max(box.radius, 0.0f));
                 const auto min = box.min - grow, max = box.max + grow;
                 const auto corner = [&](int c) {
-                    return transform.map(QVector3D(c & 1 ? max.x() : min.x(), c & 2 ? max.y() : min.y(), c & 4 ? max.z() : min.z()));
+                    return transform.map(Vec3(c & 1 ? max.x() : min.x(), c & 2 ? max.y() : min.y(), c & 4 ? max.z() : min.z()));
                 };
                 for (int c = 0; c < 8; ++c)
                     for (int bit = 1; bit < 8; bit <<= 1)
@@ -700,7 +645,7 @@ protected:
                 if (const int parent = m_mesh.boneParents[i]; parent >= 0 && (highlightBone < 0 || parent == highlightBone))
                 {
                     axes(bone, s.originAxisLength * 0.1f);
-                    gl.glColor3f(highlightBone >= 0, 1, highlightBone < 0);
+                    hlmv_gl::glColor3f(highlightBone >= 0, 1, highlightBone < 0);
                     line(m_pose[parent].column(3).toVector3D(), bone.column(3).toVector3D());
                 }
                 if (highlightBone < 0 || size_t(highlightBone) == i)
@@ -709,31 +654,30 @@ protected:
         if (s.showAttachments)
             for (const auto &attachment : m_mesh.attachments)
                 axes(m_pose[attachment.bone] * attachment.local, s.originAxisLength * 0.4f);
-        gl.glEnd();
-        glEnable(GL_DEPTH_TEST);
+        hlmv_gl::glEnd();
+        hlmv_gl::glEnable(GL_DEPTH_TEST);
 
-        gl.glColor3f(1, 1, 1);
-        glDepthMask(GL_TRUE);
-        gl.glPopMatrix();
-        gl.glMatrixMode(GL_PROJECTION);
-        gl.glPopMatrix();
-        gl.glMatrixMode(GL_MODELVIEW);
+        hlmv_gl::glColor3f(1, 1, 1);
+        hlmv_gl::glDepthMask(GL_TRUE);
+        hlmv_gl::glPopMatrix();
+        hlmv_gl::glMatrixMode(GL_PROJECTION);
+        hlmv_gl::glPopMatrix();
+        hlmv_gl::glMatrixMode(GL_MODELVIEW);
     }
 
-    void drawBoneNames()
+    void boneLabels(const std::function<void(float, float, std::string_view)> &draw) const
     {
-        const auto &s = *m_settings;
-        QPainter painter(this);
-        painter.setPen(Qt::white);
-        for (qsizetype i = 0; i < m_mesh.info.bones.size() && size_t(i) < m_pose.size(); ++i)
+        if (!m_ready || !m_indexCount || !m_settings || !m_settings->showBoneNames ||
+            (!m_settings->showBones && m_settings->highlightBone < 0))
+            return;
+        for (size_t i = 0; i < m_mesh.info.bones.size() && i < m_pose.size(); ++i)
         {
-            if (s.highlightBone >= 0 && i != s.highlightBone)
+            if (m_settings->highlightBone >= 0 && i != size_t(m_settings->highlightBone))
                 continue;
-            const auto clip = m_mvp * QVector4D(m_pose[i].column(3).toVector3D(), 1);
-            if (clip.w() <= 0)
-                continue;
-            const QPointF at((clip.x() / clip.w() + 1) * 0.5 * width(), (1 - clip.y() / clip.w()) * 0.5 * height());
-            painter.drawText(at, QStringLiteral("~") + m_mesh.info.bones[i]); // HLMV's "silly bone icon"
+            const auto clip = m_mvp * Vec4(m_pose[i].column(3).toVector3D(), 1);
+            if (clip.w() > 0)
+                draw((clip.x() / clip.w() + 1) * 0.5f * m_width,
+                     (1 - clip.y() / clip.w()) * 0.5f * m_height, m_mesh.info.bones[i]);
         }
     }
 
@@ -742,44 +686,43 @@ protected:
     // SetInitialShadowState's $nocull, $decal and $ignorez. Null restores the defaults used by overlays.
     void applyMaterialState(const Material *material)
     {
-        auto *gl21 = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_2_1>(context());
         const auto blend = material ? material->effectiveBlend() : MaterialBlend::None;
         if (blend == MaterialBlend::None)
-            glDisable(GL_BLEND);
+            hlmv_gl::glDisable(GL_BLEND);
         else
         {
-            glEnable(GL_BLEND);
+            hlmv_gl::glEnable(GL_BLEND);
             switch (blend)
             {
-            case MaterialBlend::Blend: glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); break;
-            case MaterialBlend::Add: glBlendFunc(GL_ONE, GL_ONE); break;
-            default: glBlendFunc(GL_SRC_ALPHA, GL_ONE); break;
+            case MaterialBlend::Blend: hlmv_gl::glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA); break;
+            case MaterialBlend::Add: hlmv_gl::glBlendFunc(GL_ONE, GL_ONE); break;
+            default: hlmv_gl::glBlendFunc(GL_SRC_ALPHA, GL_ONE); break;
             }
         }
         const bool decal = material && material->decal, ignoreZ = material && material->ignoreZ;
-        glDepthMask(blend == MaterialBlend::None && !decal && !ignoreZ ? GL_TRUE : GL_FALSE);
+        hlmv_gl::glDepthMask(blend == MaterialBlend::None && !decal && !ignoreZ ? GL_TRUE : GL_FALSE);
         if (ignoreZ)
-            glDisable(GL_DEPTH_TEST);
+            hlmv_gl::glDisable(GL_DEPTH_TEST);
         else
-            glEnable(GL_DEPTH_TEST);
+            hlmv_gl::glEnable(GL_DEPTH_TEST);
         if (decal) // SHADER_POLYOFFSET_DECAL
         {
-            glEnable(GL_POLYGON_OFFSET_FILL);
-            glPolygonOffset(-1, -1);
+            hlmv_gl::glEnable(GL_POLYGON_OFFSET_FILL);
+            hlmv_gl::glPolygonOffset(-1, -1);
         }
         else
-            glDisable(GL_POLYGON_OFFSET_FILL);
+            hlmv_gl::glDisable(GL_POLYGON_OFFSET_FILL);
         if (material && !material->noCull)
-            glEnable(GL_CULL_FACE);
+            hlmv_gl::glEnable(GL_CULL_FACE);
         else
-            glDisable(GL_CULL_FACE);
-        if (gl21 && material && material->alphaTest)
+            hlmv_gl::glDisable(GL_CULL_FACE);
+        if (material && material->alphaTest)
         {
-            gl21->glEnable(GL_ALPHA_TEST);
-            gl21->glAlphaFunc(GL_GEQUAL, material->alphaTestReference);
+            hlmv_gl::glEnable(GL_ALPHA_TEST);
+            hlmv_gl::glAlphaFunc(GL_GEQUAL, material->alphaTestReference);
         }
-        else if (gl21)
-            gl21->glDisable(GL_ALPHA_TEST);
+        else
+            hlmv_gl::glDisable(GL_ALPHA_TEST);
     }
 
     // HLMV's Skin choice remaps each mesh's material slot through the selected skin family.
@@ -815,7 +758,7 @@ protected:
         for (const auto &batch : m_mesh.batches)
             if (visible(batch))
             {
-                glDrawElements(GL_TRIANGLES, GLsizei(batch.count), GL_UNSIGNED_INT,
+                hlmv_gl::glDrawElements(GL_TRIANGLES, GLsizei(batch.count), GL_UNSIGNED_INT,
                                reinterpret_cast<const void *>(batch.first * sizeof(uint32_t)));
                 ++m_drawCalls;
             }
@@ -838,20 +781,20 @@ protected:
     // HLMV's StudioModel::SetViewTarget: look 32 units ahead of the "eyes" attachment, or at the camera with
     // Enable Eye Look, deflected by the eyes_updown / eyes_rightleft flex controllers and clamped to the
     // model's max eye deflection.
-    QVector3D eyeViewTarget() const
+    Vec3 eyeViewTarget() const
     {
-        const auto name = std::ranges::find_if(m_mesh.info.attachments, [](const QString &n) { return n.compare(QLatin1String("eyes"), Qt::CaseInsensitive) == 0; });
+        const auto name = std::ranges::find_if(m_mesh.info.attachments, [](const std::string &n) { return vstd::iequals(n, "eyes"); });
         if (name == m_mesh.info.attachments.end())
             return m_eye; // shortcut: no "eyes" attachment, so look at the camera; studiorender keeps its last target
         const auto &attachment = m_mesh.attachments[name - m_mesh.info.attachments.begin()];
         const auto attToWorld = m_pose[attachment.bone] * attachment.local;
-        QVector3D local = m_settings && m_settings->eyeLook ? attToWorld.inverted().map(m_eye) : QVector3D(32, 0, 0);
+        Vec3 local = m_settings && m_settings->eyeLook ? attToWorld.inverted().map(m_eye) : Vec3(32, 0, 0);
         const float distance = local.length();
         local.normalize();
-        const auto controller = [&](QLatin1String key) {
+        const auto controller = [&](std::string_view key) {
             const auto &controllers = m_mesh.flex.controllers;
             for (size_t i = 0; i < controllers.size(); ++i)
-                if (controllers[i].name.compare(key, Qt::CaseInsensitive) == 0)
+                if (vstd::iequals(controllers[i].name, key))
                 {
                     const float raw = m_settings && i < m_settings->flexRaw.size() ? m_settings->flexRaw[i] : 0.f;
                     return raw * (controllers[i].max - controllers[i].min) + controllers[i].min;
@@ -859,9 +802,9 @@ protected:
             return 0.f;
         };
         // AngleVectors(QAngle(updown, rightleft, 0)) forward with x dropped, scaled by local.x^2
-        const float pitch = qDegreesToRadians(controller(QLatin1String("eyes_updown")));
-        const float yaw = qDegreesToRadians(controller(QLatin1String("eyes_rightleft")));
-        local += QVector3D(0, std::cos(pitch) * std::sin(yaw), -std::sin(pitch)) * (local.x() * local.x());
+        const float pitch = degreesToRadians(controller("eyes_updown"));
+        const float yaw = degreesToRadians(controller("eyes_rightleft"));
+        local += Vec3(0, std::cos(pitch) * std::sin(yaw), -std::sin(pitch)) * (local.x() * local.x());
         local.normalize();
         const float maxDeflection = m_mesh.maxEyeDeflection;
         if (local.x() < maxDeflection)
@@ -895,80 +838,75 @@ protected:
             const auto org = bone.map(eyeball.org);
             auto up = bone.mapVector(eyeball.up);
             auto forward = (target - org).normalized();
-            auto right = QVector3D::crossProduct(forward, up).normalized();
+            auto right = Vec3::crossProduct(forward, up).normalized();
             forward = (forward + (eyeball.zoffset + eyeball.zoffset) * right).normalized(); // shift N degrees off the target
-            right = QVector3D::crossProduct(forward, up).normalized();
-            up = QVector3D::crossProduct(right, forward).normalized();
+            right = Vec3::crossProduct(forward, up).normalized();
+            up = Vec3::crossProduct(right, forward).normalized();
             m_eyeForward[i] = forward;
             float scale = 1.0f / eyeball.irisScale;
             if (scale > 0)
                 scale = 1.0f / scale;
             const auto u = right * -scale, v = up * -scale;
             // $eyeorigin is the unshifted eyeball origin; $eyeup is mstudioeyeball_t::up as stored.
-            m_eyeStates[i] = {QVector4D(org, 0), QVector4D(eyeball.up, 0), QVector4D(u, -QVector3D::dotProduct(org, u) + 0.5f),
-                              QVector4D(v, -QVector3D::dotProduct(org, v) + 0.5f)};
+            m_eyeStates[i] = {Vec4(org, 0), Vec4(eyeball.up, 0), Vec4(u, -Vec3::dotProduct(org, u) + 0.5f),
+                              Vec4(v, -Vec3::dotProduct(org, v) + 0.5f)};
         }
     }
 
-    static QJsonArray Json(const QVector3D &v) { return {v.x(), v.y(), v.z()}; }
-
-public:
-    void setCamera(float yaw, float pitch, float zoom, QVector3D pan) override
+    void setCamera(float yaw, float pitch, float zoom, Vec3 pan)
     {
         m_yaw = std::remainder(yaw, 6.2831853f);
         m_pitch = std::clamp(pitch, -1.55f, 1.55f);
         if (std::isnormal(zoom))
             m_zoom = zoom;
         m_pan = pan;
-        updateCamera();
+        m_cameraDirty = true;
     }
 
-    QJsonObject inspect() const override
+    ViewportInspection::Camera camera() const { return {m_yaw, m_pitch, m_zoom, m_fov, m_pan, m_eye, m_mesh.center + m_pan}; }
+
+    ViewportInspection inspect() const
     {
-        QJsonObject camera{{"yaw", m_yaw}, {"pitch", m_pitch}, {"zoom", m_zoom}, {"fov", m_fov}, {"pan", Json(m_pan)},
-                           {"eye", Json(m_eye)}, {"target", Json(m_mesh.center + m_pan)}};
-        QJsonArray attachments;
-        for (size_t i = 0; i < m_mesh.attachments.size() && i < size_t(m_mesh.info.attachments.size()); ++i)
+        ViewportInspection result{};
+        result.camera = camera();
+        const auto boneName = [&](int bone) -> std::string {
+            return size_t(bone) < m_mesh.info.bones.size() ? m_mesh.info.bones[bone] : std::string{};
+        };
+        result.attachments.reserve(m_mesh.attachments.size());
+        for (size_t i = 0; i < m_mesh.attachments.size() && i < m_mesh.info.attachments.size(); ++i)
         {
             const auto &attachment = m_mesh.attachments[i];
             if (size_t(attachment.bone) >= m_pose.size())
                 continue;
             const auto world = m_pose[attachment.bone] * attachment.local;
-            attachments.append(QJsonObject{{"name", m_mesh.info.attachments[int(i)]},
-                                           {"bone", m_mesh.info.bones.value(attachment.bone)},
-                                           {"origin", Json(world.column(3).toVector3D())},
-                                           {"x", Json(world.column(0).toVector3D())},
-                                           {"y", Json(world.column(1).toVector3D())},
-                                           {"z", Json(world.column(2).toVector3D())}});
+            result.attachments.push_back({m_mesh.info.attachments[i], boneName(attachment.bone), world.column(3).toVector3D(),
+                                           world.column(0).toVector3D(), world.column(1).toVector3D(), world.column(2).toVector3D()});
         }
-        QJsonArray eyes;
+        result.eyes.reserve(m_mesh.eyeballs.size());
         for (size_t i = 0; i < m_mesh.eyeballs.size() && i < m_eyeForward.size(); ++i)
         {
             const auto &eyeball = m_mesh.eyeballs[i];
             if (size_t(eyeball.bone) >= m_pose.size())
                 continue;
-            eyes.append(QJsonObject{{"bone", m_mesh.info.bones.value(eyeball.bone)},
-                                    {"origin", Json(m_pose[eyeball.bone].map(eyeball.org))},
-                                    {"forward", Json(m_eyeForward[i])}, {"radius", eyeball.radius},
-                                    {"irisScale", eyeball.irisScale}});
+            result.eyes.push_back({boneName(eyeball.bone), m_pose[eyeball.bone].map(eyeball.org), m_eyeForward[i],
+                                   eyeball.radius, eyeball.irisScale});
         }
-        QJsonArray controllers;
+        result.flexControllers.reserve(m_mesh.flex.controllers.size());
         for (size_t i = 0; i < m_mesh.flex.controllers.size(); ++i)
         {
             const auto &controller = m_mesh.flex.controllers[i];
             const float raw = m_settings && i < m_settings->flexRaw.size() ? m_settings->flexRaw[i] : 0.f;
-            controllers.append(QJsonObject{{"name", controller.name}, {"min", controller.min}, {"max", controller.max},
-                                           {"value", raw * (controller.max - controller.min) + controller.min}});
+            result.flexControllers.push_back({controller.name, controller.min, controller.max,
+                                              raw * (controller.max - controller.min) + controller.min});
         }
-        QJsonObject result{{"camera", camera}, {"attachments", attachments}, {"eyes", eyes},
-                           {"flexControllers", controllers}, {"maxEyeDeflection", m_mesh.maxEyeDeflection},
-                           {"bones", int(m_pose.size())}, {"materials", QJsonArray::fromStringList(m_mesh.textures)}};
+        result.maxEyeDeflection = m_mesh.maxEyeDeflection;
+        result.bones = int(m_pose.size());
+        result.materials = m_mesh.textures;
         if (!m_mesh.eyeballs.empty() && !m_pose.empty())
-            result.insert("eyeTarget", Json(eyeViewTarget()));
+            result.eyeTarget = eyeViewTarget();
         return result;
     }
 
-protected:
     // Draws the batches `draws` selects with one program; without model materials, every visible batch.
     void drawPass(RenderProgram &state, int programIndex, bool specular, const std::function<bool(size_t)> &draws)
     {
@@ -1002,7 +940,7 @@ protected:
             const auto &mouth = m_mesh.mouths.front();
             const float weight = size_t(mouth.flexdesc) < m_flexWeights.size() ? m_flexWeights[mouth.flexdesc] : 0.f;
             const auto forward = size_t(mouth.bone) < m_pose.size() ? m_pose[mouth.bone].mapVector(mouth.forward) : mouth.forward;
-            frame.mouth = QVector4D(-forward, std::clamp(weight, 0.f, 1.f));
+            frame.mouth = Vec4(-forward, std::clamp(weight, 0.f, 1.f));
         }
         // The probe quad keeps the program's static camera and lights.
         if (state.shader && m_indexCount)
@@ -1021,15 +959,15 @@ protected:
             if (m_indexCount)
                 attribute(inputs.normal, offsetof(Vertex, normal), 3);
             else
-                program.setAttributeValue(inputs.normal, QVector4D{0, 0, 1, 0});
+                program.setAttributeValue(inputs.normal, Vec4{0, 0, 1, 0});
         }
         if (inputs.tangent >= 0)
             attribute(inputs.tangent, offsetof(Vertex, tangent), 4);
         if (inputs.color >= 0)
-            program.setAttributeValue(inputs.color, QVector4D{1, 1, 1, 1});
+            program.setAttributeValue(inputs.color, Vec4{1, 1, 1, 1});
         for (const int delta : {inputs.delta, inputs.deltaNormal})
             if (delta >= 0)
-                program.setAttributeValue(delta, QVector4D{});
+                program.setAttributeValue(delta, Vec4{});
         if (m_indexCount)
         {
             m_indices.bind();
@@ -1048,11 +986,11 @@ protected:
                         const bool eyeball = batch.eyeball >= 0 && size_t(batch.eyeball) < m_eyeStates.size();
                         state.shader->SetDraw(inputs, material, frame, eyeball ? m_eyeStates[batch.eyeball] : EyeState{});
                     }
-                    glDrawElements(GL_TRIANGLES, GLsizei(batch.count), GL_UNSIGNED_INT,
+                    hlmv_gl::glDrawElements(GL_TRIANGLES, GLsizei(batch.count), GL_UNSIGNED_INT,
                                    reinterpret_cast<const void *>(batch.first * sizeof(uint32_t)));
                     ++m_drawCalls;
                 }
-            glActiveTexture(GL_TEXTURE0);
+            hlmv_gl::glActiveTexture(GL_TEXTURE0);
             m_indices.release();
             if (!m_materials.empty())
                 applyMaterialState(nullptr); // restore defaults for the next pass, overlays and readback
@@ -1060,7 +998,7 @@ protected:
                 program.disableAttributeArray(inputs.normal);
         }
         else
-            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+            hlmv_gl::glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         if (inputs.tangent >= 0)
             program.disableAttributeArray(inputs.tangent);
         program.disableAttributeArray(inputs.uv);
@@ -1118,7 +1056,7 @@ protected:
         m_vertices.release();
     }
 
-    void paintGL() override
+    void render()
     {
         if (!m_ready)
             return;
@@ -1141,149 +1079,142 @@ protected:
             m_fov = m_settings->fov;
             m_cameraDirty = true;
         }
-        if (m_settings && !m_shaderDirectory.isEmpty() && m_materialRevision != m_settings->materialRevision)
+        if (m_settings && !m_shaderDirectory.empty() && m_materialRevision != m_settings->materialRevision)
         {
             m_materialRevision = m_settings->materialRevision;
             applyMaterialEdits();
         }
-        if (m_materialClock.isValid())
+        if (m_materialClock)
         {
-            const double seconds = double(m_materialClock.nsecsElapsed()) * 1e-9;
+            const double seconds = std::chrono::duration<double>(Clock::now() - *m_materialClock).count();
             for (auto *material : m_animatedMaterials)
                 material->UpdateProxies(seconds);
         }
         drawScene(!m_settings || m_settings->specular);
         reportStats();
-        if (m_indexCount && m_settings && m_settings->showBoneNames && (m_settings->showBones || m_settings->highlightBone >= 0))
-            drawBoneNames();
 
         if (m_check)
         {
             m_check = false;
             GLint viewport[4];
-            glGetIntegerv(GL_VIEWPORT, viewport);
+            hlmv_gl::glGetIntegerv(GL_VIEWPORT, viewport);
             if (m_indexCount)
             {
-                QImage rendered(viewport[2], viewport[3], QImage::Format_RGBA8888);
-                if (rendered.isNull())
+                const int width = viewport[2], height = viewport[3];
+                if (width <= 0 || height <= 0)
                 {
-                    qCritical() << "Could not allocate framebuffer readback";
-                    QuitWith(1);
+                    std::fputs("Could not allocate framebuffer readback\n", stderr);
+                    m_exitCode = 1;
                     return;
                 }
-                glReadPixels(0, 0, rendered.width(), rendered.height(), GL_RGBA, GL_UNSIGNED_BYTE, rendered.bits());
+                const size_t area = size_t(width) * height;
+                std::vector<RenderColor> rendered(area);
+                hlmv_gl::glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rendered.data());
                 if (!m_materials.empty())
                 {
                     std::bitset<256> shades;
                     int covered = 0;
                     int pinkPixels = 0;
-                    const auto background = m_settings ? m_settings->background : QColor(Qt::black);
-                    for (int y = 0; y < rendered.height(); ++y)
-                        for (int x = 0; x < rendered.width(); ++x)
+                    const auto background = m_settings ? m_settings->background : RenderColor{};
+                    for (const auto &pixel : rendered)
+                    {
+                        pinkPixels += pixel.r == 255 && !pixel.g && pixel.b == 255;
+                        if (pixel.r != background.r || pixel.g != background.g || pixel.b != background.b)
                         {
-                            const auto *pixel = rendered.constScanLine(y) + 4 * x;
-                            pinkPixels += pixel[0] == 255 && !pixel[1] && pixel[2] == 255;
-                            if (pixel[0] != background.red() || pixel[1] != background.green() || pixel[2] != background.blue())
-                            {
-                                ++covered;
-                                shades.set(std::max({pixel[0], pixel[1], pixel[2]}));
-                            }
+                            ++covered;
+                            shades.set(std::max({pixel.r, pixel.g, pixel.b}));
                         }
-                    const int area = rendered.width() * rendered.height();
+                    }
                     bool sawSpecular = !m_phong;
                     if (m_phong)
                     {
                         drawScene(false);
-                        QImage diffuse(rendered.size(), QImage::Format_RGBA8888);
-                        if (!diffuse.isNull())
-                        {
-                            glReadPixels(0, 0, diffuse.width(), diffuse.height(), GL_RGBA, GL_UNSIGNED_BYTE, diffuse.bits());
-                            sawSpecular = rendered != diffuse;
-                        }
+                        std::vector<RenderColor> diffuse(area);
+                        hlmv_gl::glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, diffuse.data());
+                        sawSpecular = rendered != diffuse;
                     }
                     const bool onlyChecker = m_checkerProgram >= 0 && m_programs.size() == 1;
-                    const bool pass = glGetError() == GL_NO_ERROR && covered > area / 100 &&
+                    const bool pass = hlmv_gl::glGetError() == GL_NO_ERROR && covered > area / 100 &&
                         covered < 3 * area / 4 && (onlyChecker ? pinkPixels > 0 && shades.test(0) : shades.count() > 16) &&
                         sawSpecular;
-                    qInfo() << (pass ? "PASS:" : "FAIL:") << "textured MDL pixels" << covered << "of" << area
-                            << "with" << shades.count() << "shades";
+                    std::fprintf(stderr, "%s textured MDL pixels %d of %zu with %zu shades\n",
+                                 pass ? "PASS:" : "FAIL:", covered, area, shades.count());
                     if (m_checkerProgram >= 0)
-                        qInfo() << "Missing material checker: " << pinkPixels << "visible magenta pixels";
+                        std::fprintf(stderr, "Missing material checker: %d visible magenta pixels\n", pinkPixels);
                     if (m_phong)
-                        qInfo() << "Phong highlight changes framebuffer:" << sawSpecular;
-                    QuitWith(pass ? 0 : 1);
+                        std::fprintf(stderr, "Phong highlight changes framebuffer: %s\n", sawSpecular ? "true" : "false");
+                    m_exitCode = pass ? 0 : 1;
                     return;
                 }
                 int light = 0, dark = 0;
                 int ambient = 255, highlight = 0;
-                for (int y = 0; y < rendered.height(); ++y)
-                    for (int x = 0; x < rendered.width(); ++x)
+                for (const auto &pixel : rendered)
+                {
+                    if (m_vertexLit)
                     {
-                        const auto *pixel = rendered.constScanLine(y) + 4 * x;
-                        if (m_vertexLit)
+                        const bool gold = pixel.r > pixel.g && pixel.g > pixel.b;
+                        const bool blue = pixel.b > pixel.g && pixel.g > pixel.r;
+                        light += gold;
+                        dark += blue;
+                        if (gold)
                         {
-                            const bool gold = pixel[0] > pixel[1] && pixel[1] > pixel[2];
-                            const bool blue = pixel[2] > pixel[1] && pixel[1] > pixel[0];
-                            light += gold;
-                            dark += blue;
-                            if (gold)
-                            {
-                                ambient = std::min(ambient, int(pixel[0]));
-                                highlight = std::max(highlight, int(pixel[0]));
-                            }
-                        }
-                        else
-                        {
-                            light += pixel[0] == 225 && pixel[1] == 170 && pixel[2] == 85;
-                            dark += pixel[0] == 94 && pixel[1] == 126 && pixel[2] == 154;
+                            ambient = std::min(ambient, int(pixel.r));
+                            highlight = std::max(highlight, int(pixel.r));
                         }
                     }
-                const int area = rendered.width() * rendered.height();
+                    else
+                    {
+                        light += pixel.r == 225 && pixel.g == 170 && pixel.b == 85;
+                        dark += pixel.r == 94 && pixel.g == 126 && pixel.b == 154;
+                    }
+                }
                 GLint depthBits = 0;
-                glGetIntegerv(GL_DEPTH_BITS, &depthBits);
-                const bool pass = glGetError() == GL_NO_ERROR && depthBits > 0 &&
+                hlmv_gl::glGetIntegerv(GL_DEPTH_BITS, &depthBits);
+                const bool pass = hlmv_gl::glGetError() == GL_NO_ERROR && depthBits > 0 &&
                     light > area / 100 && dark > area / 100 && light + dark < 3 * area / 4 &&
                     (!m_vertexLit || (ambient >= 65 && ambient <= 70 && highlight > 200));
-                qInfo() << (pass ? "PASS:" : "FAIL:") << "MDL checker pixels" << light << dark << "of" << area
-                        << "with" << depthBits << "depth bits";
+                std::fprintf(stderr, "%s MDL checker pixels %d %d of %zu with %d depth bits\n",
+                             pass ? "PASS:" : "FAIL:", light, dark, area, depthBits);
                 if (m_vertexLit)
-                    qInfo() << "HLMV lighting: gold-channel ambient/highlight" << ambient << highlight;
-                QuitWith(pass ? 0 : 1);
+                    std::fprintf(stderr, "HLMV lighting: gold-channel ambient/highlight %d %d\n", ambient, highlight);
+                m_exitCode = pass ? 0 : 1;
                 return;
             }
             const auto pixel = [&](int x) {
                 std::array<GLubyte, 4> rgba{};
-                glReadPixels(x, viewport[3] / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+                hlmv_gl::glReadPixels(x, viewport[3] / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
                 return rgba;
             };
             const auto left = pixel(viewport[2] / 4);
             const auto right = pixel(3 * viewport[2] / 4);
             const auto outside = pixel(viewport[2] / 16);
-            const GLenum error = glGetError();
+            const GLenum error = hlmv_gl::glGetError();
             const bool pass = error == GL_NO_ERROR && left == std::array<GLubyte, 4>{255, 0, 0, 255} &&
                 right == std::array<GLubyte, 4>{0, 255, 0, 255} && outside == std::array<GLubyte, 4>{0, 0, 0, 255};
-            qInfo() << "GL renderer:" << reinterpret_cast<const char *>(glGetString(GL_RENDERER));
+            std::fprintf(stderr, "GL renderer: %s\n", reinterpret_cast<const char *>(hlmv_gl::glGetString(GL_RENDERER)));
             if (pass)
-                qInfo() << "PASS: red and green texels, black background";
+                std::fputs("PASS: red and green texels, black background\n", stderr);
             else
-                qCritical("FAIL: GL error %x viewport %d %d pixels (RGBA) (%d, %d, %d, %d) (%d, %d, %d, %d) (%d, %d, %d, %d)",
+                std::fprintf(stderr, "FAIL: GL error %x viewport %d %d pixels (RGBA) (%d, %d, %d, %d) (%d, %d, %d, %d) (%d, %d, %d, %d)\n",
                           unsigned(error), viewport[2], viewport[3],
                           left[0], left[1], left[2], left[3],
                           right[0], right[1], right[2], right[3],
                           outside[0], outside[1], outside[2], outside[3]);
-            QuitWith(pass ? 0 : 1);
+            m_exitCode = pass ? 0 : 1;
         }
     }
 
-private:
-    QString m_vertexPath;
-    QString m_fragmentPath;
-    QString m_modelPath;
-    QString m_shaderDirectory;
+    hlmv_gl::Dispatch dispatch;
+    int m_width = 0, m_height = 0;
+    std::optional<int> m_exitCode;
+    std::string m_vertexPath;
+    std::string m_fragmentPath;
+    std::string m_modelPath;
+    std::string m_shaderDirectory;
     MdlMesh m_mesh;
     std::vector<Vertex> m_flexedVertices;
     std::vector<Vertex> m_skinnedVertices;
-    std::vector<QMatrix4x4> m_pose; // bone-to-model for the drawn pose
+    std::vector<Mat4> m_pose; // bone-to-model for the drawn pose
     bool m_geometryDirty = false;
     std::vector<uint32_t> m_drawnVertices; // vertices of the selected submodels, for normal overlays
     std::optional<std::vector<int>> m_drawnFor; // bodygroups m_drawnVertices was built for
@@ -1302,51 +1233,78 @@ private:
     float m_pitch = defaultPitch;
     float m_zoom = 1;
     float m_fov = defaultFov;
-    QVector3D m_lightDirection{-1, 0, 0}; // HLMV default lightrot (0, 180, 0).
-    QPointF m_mouse;
-    QVector3D m_pan;
-    QMatrix4x4 m_mvp;
-    QMatrix4x4 m_view; // model to camera; jiggle bones treat camera motion as model motion, like upstream
-    QVector3D m_eye;                   // camera position in model space
+    Vec3 m_lightDirection{-1, 0, 0}; // HLMV default lightrot (0, 180, 0).
+    Vec3 m_pan;
+    Mat4 m_mvp;
+    Mat4 m_view; // model to camera; jiggle bones treat camera motion as model motion, like upstream
+    Vec3 m_eye;                   // camera position in model space
     std::vector<EyeState> m_eyeStates; // per MdlMesh::eyeballs, for the current pose and camera
-    std::vector<QVector3D> m_eyeForward; // per MdlMesh::eyeballs, the direction updateEyes aimed it (model space)
+    std::vector<Vec3> m_eyeForward; // per MdlMesh::eyeballs, the direction updateEyes aimed it (model space)
     GLsizei m_indexCount = 0;
     std::vector<std::unique_ptr<RenderProgram>> m_programs;
     std::vector<int> m_materialProgram; // program index per MDL texture
     int m_checkerProgram = -1;
-    QOpenGLBuffer m_vertices;
-    QOpenGLBuffer m_indices{QOpenGLBuffer::IndexBuffer};
-    QOpenGLTexture m_texture{QOpenGLTexture::Target2D};
+    GlBuffer m_vertices;
+    GlBuffer m_indices{GlBuffer::IndexBuffer};
+    GlTexture m_texture{GlTexture::Target2D};
     // shortcut: always SFM's stdshader_dx9; choose the set per game (e.g. a Garry's Mod port) once one exists.
     std::unique_ptr<ShaderSet> m_shaders = CreateSfmShaderSet(); // outlives m_materials, which point at its shaders
     std::vector<std::unique_ptr<Material>> m_materials;
     TextureCache m_textureCache; // VTF uploads shared by m_materials, kept across Materials tab rebuilds
     std::vector<Material *> m_animatedMaterials; // owned by m_materials
-    QElapsedTimer m_materialClock;
+    std::optional<Clock::time_point> m_materialClock;
     std::vector<MaterialEdits> m_appliedEdits; // per MDL texture, what m_materials were built with
     int m_materialRevision = 0;                // ViewportSettings::materialRevision applied
 };
-} // namespace
+ModelRenderer::ModelRenderer(Options options, MdlMesh mesh, ViewportSettings *settings)
+    : d(std::make_unique<Impl>(std::move(options), std::move(mesh), settings)) {}
 
-void ConfigureSfmViewport()
+ModelRenderer::~ModelRenderer()
 {
-    QSurfaceFormat format;
-    format.setRenderableType(QSurfaceFormat::OpenGL);
-    format.setVersion(2, 1); // GLSL 1.20 uses compatibility built-ins.
-    format.setDepthBufferSize(24);
-    QSurfaceFormat::setDefaultFormat(format);
+    const hlmv_gl::Scope scope(d->dispatch);
+    d.reset();
 }
 
-std::unique_ptr<QOpenGLWidget> CreateSfmViewport(QString vertexShader, QString fragmentShader, QString modelPath,
-                                           MdlMesh mesh, bool check, bool checker, ViewportSettings *settings)
+void ModelRenderer::initialize(GLResolver resolve, void *context)
 {
-    return std::make_unique<ModelViewport>(std::move(vertexShader), std::move(fragmentShader), std::move(modelPath),
-                                           std::move(mesh), check, checker, settings);
+    try
+    {
+        d->dispatch.load(resolve, context);
+        const hlmv_gl::Scope scope(d->dispatch);
+        d->initialize();
+    }
+    catch (const std::exception &error)
+    {
+        d->reportFailure(error.what());
+    }
 }
 
-std::unique_ptr<QOpenGLWidget> CreateSfmVcsViewport(QString shaderDirectory, QString modelPath, MdlMesh mesh,
-                                                   bool check, ViewportSettings &settings)
+void ModelRenderer::resize(int width, int height)
 {
-    return std::make_unique<ModelViewport>(QString(), QString(), std::move(modelPath), std::move(mesh),
-                                           check, false, &settings, std::move(shaderDirectory));
+    d->m_width = width;
+    d->m_height = height;
+    d->m_cameraDirty = true;
 }
+
+void ModelRenderer::render()
+{
+    const hlmv_gl::Scope scope(d->dispatch);
+    d->render();
+}
+
+void ModelRenderer::readPixels(int width, int height, std::span<std::uint8_t> rgba) const
+{
+    if (width <= 0 || height <= 0 || rgba.size() / 4 / size_t(width) < size_t(height))
+        throw std::invalid_argument("Invalid framebuffer readback size");
+    const hlmv_gl::Scope scope(d->dispatch);
+    hlmv_gl::glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+}
+
+bool ModelRenderer::animating() const { return d->m_materialClock.has_value() && !d->m_animatedMaterials.empty(); }
+std::optional<int> ModelRenderer::exitCode() const { return d->m_exitCode; }
+bool ModelRenderer::drag(Drag mode, float dx, float dy) { return d->drag(mode, dx, dy); }
+bool ModelRenderer::wheel(float delta) { return d->wheel(delta); }
+void ModelRenderer::setCamera(float yaw, float pitch, float zoom, Vec3 pan) { d->setCamera(yaw, pitch, zoom, pan); }
+ViewportInspection::Camera ModelRenderer::camera() const { return d->camera(); }
+ViewportInspection ModelRenderer::inspect() const { return d->inspect(); }
+void ModelRenderer::boneLabels(const std::function<void(float, float, std::string_view)> &draw) const { d->boneLabels(draw); }

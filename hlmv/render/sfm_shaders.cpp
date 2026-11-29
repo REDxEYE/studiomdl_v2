@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <format>
 #include <map>
 #include <memory>
@@ -13,11 +15,13 @@
 #include <initializer_list>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
 
 #include "material_system.h"
 #include "texture_upload.h"
+#include "tier1_v2/string_utils.hpp"
 
 namespace
 {
@@ -33,7 +37,7 @@ struct ComboLayout
     const char *shader;
     uint32_t staticCount;
     uint32_t dynamicCount;
-    std::span<const ComboSlot> combos; // not "slots": Qt defines that as a macro
+    std::span<const ComboSlot> combos;
 };
 
 #include "sfm_shader_combos.inc"
@@ -97,20 +101,23 @@ constexpr uint32_t eyeRefractPsOneLight = 2;
 constexpr uint32_t teethVsDynamicLight = 8;
 constexpr uint32_t teethBumpPsOneLightAmbient = 2 + 10;
 
+// Default and stand-in texture colours (Source's white, gray, flat-normal and empty-cornea textures).
+const RenderColor kWhite{255, 255, 255}, kBlack{0, 0, 0}, kGray{160, 160, 164}, kFlatNormal{128, 128, 255}, kEmptyCornea{128, 128, 0, 0};
+
 // What a VertexLitGeneric/UnlitGeneric/Phong material binds on every draw, in the registers the SFM shader reads.
 struct GenericMaterial : Material
 {
-    std::vector<std::pair<int, std::unique_ptr<QOpenGLTexture>>> textures; // sampler unit, texture
-    std::map<int, QVector4D> psConstants, vsConstants;                   // pc / vc register, value
+    std::vector<std::pair<int, std::unique_ptr<GlTexture>>> textures; // sampler unit, texture
+    std::map<int, Vec4> psConstants, vsConstants;                    // pc / vc register, value
     bool opacityFromBaseAlpha = false;
     // c1's inputs before GammaToLinear, so proxies can replace $color/$color2/$alpha per frame
-    QVector4D color{1, 1, 1, 1}, color2{1, 1, 1, 1};
+    Vec4 color{1, 1, 1, 1}, color2{1, 1, 1, 1};
     float alpha = 1;
     bool hasDetail = false;
 
-    QOpenGLTexture &addTexture(int unit, QOpenGLTexture::Target target = QOpenGLTexture::Target2D)
+    GlTexture &addTexture(int unit, GlTexture::Target target = GlTexture::Target2D)
     {
-        return *textures.emplace_back(unit, std::make_unique<QOpenGLTexture>(target)).second;
+        return *textures.emplace_back(unit, std::make_unique<GlTexture>(target)).second;
     }
 };
 
@@ -120,20 +127,20 @@ float GammaToLinear(float gamma)
     return gamma <= 0.04045f ? gamma / 12.92f : std::pow((gamma + 0.055f) / 1.055f, 2.4f);
 }
 
-QVector4D GammaToLinear(const QVector4D &color)
+Vec4 GammaToLinear(const Vec4 &color)
 {
     return {GammaToLinear(color.x()), GammaToLinear(color.y()), GammaToLinear(color.z()), color.w()};
 }
 
 // $envmap into `texture`; HLMV binds hlmv/cubemap as the local cubemap env_cubemap resolves to. False without $envmap
 // unless `required` (EyeRefract always samples one).
-bool LoadEnvmap(MaterialParams &params, QOpenGLTexture &texture, bool required = false)
+bool LoadEnvmap(MaterialParams &params, GlTexture &texture, bool required = false)
 {
     auto name = params.getString("$envmap");
-    if (name.isEmpty() && !required)
+    if (name.empty() && !required)
         return false;
-    if (name.isEmpty() || name.compare(QStringLiteral("env_cubemap"), Qt::CaseInsensitive) == 0)
-        name = QStringLiteral("hlmv/cubemap");
+    if (name.empty() || vstd::iequals(name, "env_cubemap"))
+        name = "hlmv/cubemap";
     params.loadTexture(texture, name, true);
     return true;
 }
@@ -157,12 +164,28 @@ bool EvaluateBlend(MaterialParams &params, Material &material, bool baseAlpha, f
     return textureTranslucent;
 }
 
+std::string_view Trimmed(std::string_view text)
+{
+    constexpr auto space = " \t\n\v\f\r";
+    const auto first = text.find_first_not_of(space);
+    return first == std::string_view::npos ? std::string_view{} : text.substr(first, text.find_last_not_of(space) - first + 1);
+}
+
+bool ParseFloat(std::string_view text, float &value)
+{
+    if (text.starts_with('+'))
+        text.remove_prefix(1);
+    const auto [end, error] = vstd::from_chars_float(text.data(), text.data() + text.size(), value);
+    return error == std::errc{} && end == text.data() + text.size();
+}
+
 // A colour parameter written as [r g b], {r g b} or one float for all channels (Source's material var parser
 // accepts both); keeps `value.w`.
-QVector4D GetColor(MaterialParams &params, const char *key, QVector4D value)
+Vec4 GetColor(MaterialParams &params, const char *key, Vec4 value)
 {
-    const auto text = params.getString(key).trimmed();
-    if (text.isEmpty())
+    const std::string raw = params.getString(key);
+    const auto text = Trimmed(raw);
+    if (text.empty())
         return value;
     if (text.front() == '[' || text.front() == '{')
     {
@@ -174,46 +197,48 @@ QVector4D GetColor(MaterialParams &params, const char *key, QVector4D value)
 }
 
 // $detailscale as one float or [x y]; Source's default is 4.
-QVector2D DetailScale(MaterialParams &params)
+Vec2 DetailScale(MaterialParams &params)
 {
-    auto text = params.getString("$detailscale").trimmed();
-    if (text.isEmpty())
+    const std::string raw = params.getString("$detailscale");
+    auto text = Trimmed(raw);
+    if (text.empty())
         return {4, 4};
     if (text.front() == '[' || text.front() == '{')
-        text = text.mid(1, text.size() - 2);
-    const auto parts = text.split(' ', Qt::SkipEmptyParts);
-    bool okX = false, okY = true;
-    const float x = parts.value(0).toFloat(&okX);
-    const float y = parts.size() > 1 ? parts[1].toFloat(&okY) : x;
+        text = text.substr(1, text.size() - 2);
+    auto parts = vstd::split(text, " ");
+    std::erase_if(parts, [](std::string_view part) { return part.empty(); });
+    float x = 0, y = 0;
+    const bool okX = !parts.empty() && ParseFloat(parts[0], x);
+    const bool okY = parts.size() < 2 ? (y = x, true) : ParseFloat(parts[1], y);
     if (!okX || !okY || parts.size() > 2 || !std::isfinite(x) || !std::isfinite(y))
-        params.fail(QStringLiteral("invalid $detailscale"));
+        params.fail("invalid $detailscale");
     return {x, y};
 }
 
 // Eyes_dx9 0x1001AD10, EyeRefract_dx9 0x10018420
 struct EyeMaterial : Material
 {
-    QOpenGLTexture iris{QOpenGLTexture::Target2D};
-    QOpenGLTexture cornea{QOpenGLTexture::Target2D};      // EyeRefract sampler 0
-    QOpenGLTexture ambientOccl{QOpenGLTexture::Target2D}; // EyeRefract sampler 3
-    QOpenGLTexture lightwarp{QOpenGLTexture::Target2D};   // EyeRefract sampler 4, with $lightwarptexture
-    QOpenGLTexture envmap{QOpenGLTexture::TargetCubeMap}; // EyeRefract sampler 2
-    QVector4D const0;                                     // EyeRefract c0: $dilation, $glossiness, 0, $corneabumpstrength
-    QVector4D ambientOcclColor;                           // EyeRefract c5: $ambientocclcolor, $ambientocclusion
-    QVector4D const6;                                     // EyeRefract c6: 1, $eyeballradius, 1, $parallaxstrength
+    GlTexture iris{GlTexture::Target2D};
+    GlTexture cornea{GlTexture::Target2D};      // EyeRefract sampler 0
+    GlTexture ambientOccl{GlTexture::Target2D}; // EyeRefract sampler 3
+    GlTexture lightwarp{GlTexture::Target2D};   // EyeRefract sampler 4, with $lightwarptexture
+    GlTexture envmap{GlTexture::TargetCubeMap}; // EyeRefract sampler 2
+    Vec4 const0;                                // EyeRefract c0: $dilation, $glossiness, 0, $corneabumpstrength
+    Vec4 ambientOcclColor;                      // EyeRefract c5: $ambientocclcolor, $ambientocclusion
+    Vec4 const6;                                // EyeRefract c6: 1, $eyeballradius, 1, $parallaxstrength
 };
 
 // HLMV has no procedural eye glint here and no SSAO buffer; the eye shaders bind these instead.
 struct ConstantTextures
 {
-    QOpenGLTexture white{QOpenGLTexture::Target2D}, black{QOpenGLTexture::Target2D};
+    GlTexture white{GlTexture::Target2D}, black{GlTexture::Target2D};
 
     void create()
     {
         if (!white.isCreated())
-            UploadSolidColor(white, Qt::white);
+            UploadSolidColor(white, kWhite);
         if (!black.isCreated())
-            UploadSolidColor(black, Qt::black);
+            UploadSolidColor(black, kBlack);
     }
 };
 
@@ -246,17 +271,17 @@ void InitStandard(ShaderProgram &state, Inputs inputs, bool lights)
     const int lightCount = program.uniformLocation("i0");
     state.lit = lightCount >= 0;
     state.specular = phong;
-    std::array<QVector4D, 97> vc{};
+    std::array<Vec4, 97> vc{};
     vc[0] = {0, 1, 2, 0.5f}; // Source math constants, including the D3D-to-GL Z fixup.
     if (lights || state.lit)
     {
         // HLMV defaults: six equal ambient faces and one white directional light at yaw 180°.
-        std::fill_n(vc.begin() + 21, 6, QVector4D(0.3f, 0.3f, 0.3f, 1));
+        std::fill_n(vc.begin() + 21, 6, Vec4(0.3f, 0.3f, 0.3f, 1));
         // eye_refract_vs30 evaluates four light slots unconditionally: give the unused ones no colour.
         for (int light = 0; light < 4; ++light)
         {
             const int base = 27 + 5 * light;
-            vc[base] = light ? QVector4D(0, 0, 0, 1) : QVector4D(1, 1, 1, 1); // RGB, directional flag.
+            vc[base] = light ? Vec4(0, 0, 0, 1) : Vec4(1, 1, 1, 1); // RGB, directional flag.
             vc[base + 1] = {-1, 0, 0, 0}; // Direction of travel, spot flag.
             vc[base + 2] = {0, 0, 0, 1};  // Position (unused for directional lights).
             vc[base + 3] = {0, 1, 1, 1};  // Non-spot defaults.
@@ -276,27 +301,27 @@ void InitStandard(ShaderProgram &state, Inputs inputs, bool lights)
     vc[49] = {0, 1, 0, 0};
     vc[52] = vc[48];
     vc[53] = vc[49];
-    constexpr QVector4D bones[] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
-    std::array<QVector4D, 31> pc{};
+    const Vec4 bones[] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+    std::array<Vec4, 31> pc{};
     pc[1] = {1, 1, 1, 1};  // White modulation, opaque alpha; Eyes: glint damping (ambient luminance above 0.01).
     pc[30] = {1, 1, 1, 1}; // LDR tone-mapping scales (x output, z envmap); fog is disabled by zero VS fog constants.
     program.setUniformValueArray("vc", vc.data(), state.lit ? int(vc.size()) : 67);
     program.setUniformValueArray("vcbones", bones, 3);
-    program.setUniformValue("vcscreen", QVector4D{});
+    program.setUniformValue("vcscreen", Vec4{});
     program.setUniformValueArray("pc", pc.data(), pc.size());
     for (int unit = 0; unit < 16; ++unit) // units match register numbers; unused names resolve to no uniform
-        program.setUniformValue(QStringLiteral("sampler%1").arg(unit).toLatin1().constData(), unit);
+        program.setUniformValue(std::format("sampler{}", unit).c_str(), unit);
 }
 
 // Source's pixel shaders pack a directional light as a distant point.
-QVector4D PackedLight(const FrameState &frame) { return QVector4D(frame.center - frame.lightDirection * 10000, 0); }
+Vec4 PackedLight(const FrameState &frame) { return Vec4(frame.center - frame.lightDirection * 10000, 0); }
 
 void SetStandardFrame(ShaderProgram &state, const FrameState &frame)
 {
     auto &program = state.gl;
-    program.setUniformValue("vc[2]", QVector4D(frame.camera, 0));
-    program.setUniformValue("vc[28]", QVector4D(frame.lightDirection, 0));
-    const std::array<QVector4D, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
+    program.setUniformValue("vc[2]", Vec4(frame.camera, 0));
+    program.setUniformValue("vc[28]", Vec4(frame.lightDirection, 0));
+    const std::array<Vec4, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
     program.setUniformValueArray("vc[21]", cube.data(), 6);
     program.setUniformValue("vc[27]", frame.light);
 }
@@ -304,7 +329,7 @@ void SetStandardFrame(ShaderProgram &state, const FrameState &frame)
 // Proxy outputs that replace static values (Material::UpdateProxies ran for this frame): $color/$color2/$alpha rebuild
 // c1 (SetModulationPixelShaderDynamicState_LinearColorSpace) and $basetexturetransform replaces vc48/vc49
 // (SetVertexShaderTextureTransform). Only for the generic/phong/bump vertex shaders, whose vc48 is that transform.
-void ApplyProxies(QOpenGLShaderProgram &program, GenericMaterial &material, int detailRegister)
+void ApplyProxies(GlProgram &program, GenericMaterial &material, int detailRegister)
 {
     if (!material.proxies)
         return;
@@ -323,7 +348,7 @@ void ApplyProxies(QOpenGLShaderProgram &program, GenericMaterial &material, int 
         modulated = true;
     }
     if (modulated)
-        program.setUniformValue("pc[1]", GammaToLinear(QVector4D((color * color2).toVector3D(), alpha)));
+        program.setUniformValue("pc[1]", GammaToLinear(Vec4((color * color2).toVector3D(), alpha)));
     if (const auto transform = material.ProxyTransform("$basetexturetransform"))
     {
         program.setUniformValue("vc[48]", transform->row(0));
@@ -338,15 +363,15 @@ void ApplyProxies(QOpenGLShaderProgram &program, GenericMaterial &material, int 
         }
 }
 
-void BindMaterial(QOpenGLShaderProgram &program, GenericMaterial &material)
+void BindMaterial(GlProgram &program, GenericMaterial &material)
 {
     material.BindBaseTexture();
     for (auto &[unit, texture] : material.textures)
         material.BindTexture(*texture, unit);
     for (const auto &[reg, value] : material.psConstants)
-        program.setUniformValue(QStringLiteral("pc[%1]").arg(reg).toLatin1().constData(), value);
+        program.setUniformValue(std::format("pc[{}]", reg).c_str(), value);
     for (const auto &[reg, value] : material.vsConstants)
-        program.setUniformValue(QStringLiteral("vc[%1]").arg(reg).toLatin1().constData(), value);
+        program.setUniformValue(std::format("vc[{}]", reg).c_str(), value);
 }
 
 class GenericShader : public Shader
@@ -365,7 +390,7 @@ public:
         BindMaterial(program.gl, generic);
         ApplyProxies(program.gl, generic, 4);
         // The generic pixel shader uses c20.w to select texture alpha instead of 1 before modulation.
-        program.gl.setUniformValue("pc[20]", QVector4D(frame.camera, generic.opacityFromBaseAlpha));
+        program.gl.setUniformValue("pc[20]", Vec4(frame.camera, generic.opacityFromBaseAlpha));
     }
 };
 
@@ -383,10 +408,10 @@ public:
     {
         SetStandardFrame(state, frame);
         auto &program = state.gl;
-        const std::array<QVector4D, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
+        const std::array<Vec4, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
         program.setUniformValueArray("pc[4]", cube.data(), 6);
-        program.setUniformValue("pc[11]", QVector4D(frame.camera, 0)); // GetWorldSpaceCameraPosition
-        program.setUniformValue("pc[20]", QVector4D(frame.light.toVector3D(), 0));
+        program.setUniformValue("pc[11]", Vec4(frame.camera, 0)); // GetWorldSpaceCameraPosition
+        program.setUniformValue("pc[20]", Vec4(frame.light.toVector3D(), 0));
         program.setUniformValue("pc[21]", PackedLight(frame));
     }
 
@@ -396,7 +421,7 @@ public:
         BindMaterial(state.gl, material);
         ApplyProxies(state.gl, material, 0);
         if (!frame.specular) // the probe's highlight check: Phong boost off
-            state.gl.setUniformValue("pc[19]", QVector4D(material.psConstants[19].toVector3D(), 0));
+            state.gl.setUniformValue("pc[19]", Vec4(material.psConstants[19].toVector3D(), 0));
     }
 };
 
@@ -416,9 +441,9 @@ public:
     {
         SetStandardFrame(state, frame);
         auto &program = state.gl;
-        const std::array<QVector4D, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
+        const std::array<Vec4, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
         program.setUniformValueArray("pc[5]", cube.data(), 6);
-        program.setUniformValue("pc[13]", QVector4D(frame.light.toVector3D(), 0));
+        program.setUniformValue("pc[13]", Vec4(frame.light.toVector3D(), 0));
         program.setUniformValue("pc[14]", PackedLight(frame));
     }
 
@@ -427,12 +452,12 @@ public:
         auto &material = static_cast<GenericMaterial &>(base);
         BindMaterial(state.gl, material);
         ApplyProxies(state.gl, material, 4);
-        state.gl.setUniformValue("pc[20]", QVector4D(frame.camera, material.opacityFromBaseAlpha));
+        state.gl.setUniformValue("pc[20]", Vec4(frame.camera, material.opacityFromBaseAlpha));
     }
 };
 
 // Eyes_dx9 / EyeRefract_dx9 dynamic state for one eyeball mesh (CStudioRender::SetEyeMaterialVars values).
-void SetEyeVertexState(QOpenGLShaderProgram &program, const EyeState &eye)
+void SetEyeVertexState(GlProgram &program, const EyeState &eye)
 {
     program.setUniformValue("vc[48]", eye.origin);
     program.setUniformValue("vc[50]", eye.irisU);
@@ -453,7 +478,7 @@ public:
     void SetFrame(ShaderProgram &state, const FrameState &frame) const override
     {
         SetStandardFrame(state, frame);
-        state.gl.setUniformValue("pc[11]", QVector4D(frame.camera, 0));
+        state.gl.setUniformValue("pc[11]", Vec4(frame.camera, 0));
     }
 
     void SetDraw(ShaderProgram &state, Material &base, const FrameState &, const EyeState &eye) const override
@@ -465,9 +490,9 @@ public:
         material.BindTexture(material.iris, 1);
         m_constants.black.bind(2); // shortcut: no procedural glint (studiorender's R_StudioEyeballGlint render target)
         program.setUniformValue("vc[49]", eye.up);
-        program.setUniformValue("vc[52]", QVector4D()); // $glintu/$glintv project onto the unused glint
-        program.setUniformValue("vc[53]", QVector4D());
-        program.setUniformValue("pc[1]", QVector4D(1, 1, 1, 1)); // glint damping
+        program.setUniformValue("vc[52]", Vec4()); // $glintu/$glintv project onto the unused glint
+        program.setUniformValue("vc[53]", Vec4());
+        program.setUniformValue("pc[1]", Vec4(1, 1, 1, 1)); // glint damping
     }
 
 private:
@@ -489,13 +514,13 @@ public:
     {
         SetStandardFrame(state, frame);
         auto &program = state.gl;
-        program.setUniformValue("pc[4]", QVector4D(frame.camera, 0)); // EyeRefract's camera register
-        program.setUniformValue("pc[20]", QVector4D(frame.light.toVector3D(), 0));
+        program.setUniformValue("pc[4]", Vec4(frame.camera, 0)); // EyeRefract's camera register
+        program.setUniformValue("pc[20]", Vec4(frame.light.toVector3D(), 0));
         program.setUniformValue("pc[21]", PackedLight(frame));
         // PI_SetPixelShaderAmbientLightCubeLuminance(10): mean Rec.601 luminance of the cube, saturated.
         const auto &a = frame.ambient;
         const float luminance = std::clamp(0.3f * a.x() + 0.59f * a.y() + 0.11f * a.z(), 0.f, 1.f);
-        program.setUniformValue("pc[10]", QVector4D(luminance, luminance, luminance, luminance));
+        program.setUniformValue("pc[10]", Vec4(luminance, luminance, luminance, luminance));
     }
 
     void SetDraw(ShaderProgram &state, Material &base, const FrameState &, const EyeState &eye) const override
@@ -542,9 +567,9 @@ public:
         SetStandardFrame(state, frame);
         auto &program = state.gl;
         // The bumped pixel shader lights per pixel: ambient cube c4..c9, light c20/c21 (PI_SetPixelShader*).
-        const std::array<QVector4D, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
+        const std::array<Vec4, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
         program.setUniformValueArray("pc[4]", cube.data(), 6);
-        program.setUniformValue("pc[20]", QVector4D(frame.light.toVector3D(), 0));
+        program.setUniformValue("pc[20]", Vec4(frame.light.toVector3D(), 0));
         program.setUniformValue("pc[21]", PackedLight(frame));
     }
 
@@ -554,7 +579,7 @@ public:
         auto &program = state.gl;
         BindMaterial(program, material);
         program.setUniformValue("vc[48]", frame.mouth.value_or(material.vsConstants[48]));
-        program.setUniformValue("pc[11]", QVector4D(frame.camera, material.psConstants[11].w()));
+        program.setUniformValue("pc[11]", Vec4(frame.camera, material.psConstants[11].w()));
     }
 };
 
@@ -569,7 +594,7 @@ public:
             return CreateTeethMaterial(params);
         const bool unlit = params.isShader("UnlitGeneric");
         if (!unlit && !params.isShader("VertexLitGeneric"))
-            params.fail(QStringLiteral("unsupported material shader %1").arg(params.shaderName()));
+            params.fail(std::format("unsupported material shader {}", params.shaderName()));
         return CreateGenericMaterial(params, unlit);
     }
 
@@ -583,14 +608,14 @@ private:
         auto out = std::make_unique<GenericMaterial>();
         out->shader = &m_teeth;
         bool baseAlpha = false;
-        params.getTexture(out->base, "$basetexture", Qt::white, true, &baseAlpha);
+        params.getTexture(out->base, "$basetexture", kWhite, true, &baseAlpha);
         params.accept({"$model", "$surfaceprop", "$nodecal", "$clientshader"});
         const bool bump = params.has("$bumpmap");
         if (bump)
-            params.getTexture(out->addTexture(1), "$bumpmap", QColor(128, 128, 255), false);
-        QVector4D forward{1, 0, 0, 0};
+            params.getTexture(out->addTexture(1), "$bumpmap", kFlatNormal, false);
+        Vec4 forward{1, 0, 0, 0};
         params.getVector("$forward", forward);
-        out->vsConstants[48] = QVector4D(forward.toVector3D(), params.getFloat("$illumfactor", 1));
+        out->vsConstants[48] = Vec4(forward.toVector3D(), params.getFloat("$illumfactor", 1));
         out->psConstants[11] = {0, 0, 0, bump ? params.getFloat("$phongexponent", 100) : 0};
         EvaluateBlend(params, *out, baseAlpha, std::clamp(params.getFloat("$alpha", 1), 0.f, 1.f));
         auto &combo = out->combo;
@@ -615,14 +640,14 @@ private:
         auto &ps = out->psConstants;
         // Source binds its white texture when $basetexture is absent (SFM HLMV renders such meshes white).
         bool baseAlpha = false;
-        params.getTexture(out->base, "$basetexture", Qt::white, true, &baseAlpha);
+        params.getTexture(out->base, "$basetexture", kWhite, true, &baseAlpha);
         params.accept({"$model", "$surfaceprop", "$nodecal"});
 
         // c1 (SetModulationPixelShaderDynamicState_LinearColorSpace): GammaToLinear($color * $color2), $alpha.
         out->color = GetColor(params, "$color", {1, 1, 1, 1});
         out->color2 = GetColor(params, "$color2", {1, 1, 1, 1});
         out->alpha = std::clamp(params.getFloat("$alpha", 1), 0.f, 1.f);
-        const auto modulation = QVector4D((out->color * out->color2).toVector3D(), out->alpha);
+        const auto modulation = Vec4((out->color * out->color2).toVector3D(), out->alpha);
         // Materials sharing a program must reset the transform after another draw's TextureScroll.
         out->vsConstants[48] = {1, 0, 0, 0};
         out->vsConstants[49] = {0, 1, 0, 0};
@@ -630,7 +655,7 @@ private:
 
         out->opacityFromBaseAlpha = EvaluateBlend(params, *out, baseAlpha, modulation.w());
 
-        const auto texture = [&](int unit, const char *key, QColor fallback, bool srgb) {
+        const auto texture = [&](int unit, const char *key, RenderColor fallback, bool srgb) {
             if (!params.has(key))
                 return false;
             params.getTexture(out->addTexture(unit), key, fallback, srgb);
@@ -643,9 +668,9 @@ private:
                 return -1;
             const int mode = params.getInt("$detailblendmode");
             if (mode < 0 || mode >= modes)
-                params.fail(QStringLiteral("unsupported $detailblendmode %1").arg(mode));
+                params.fail(std::format("unsupported $detailblendmode {}", mode));
             // IsSRGBDetailTexture: detail over base, fade and base over detail blend colours.
-            texture(unit, "$detail", Qt::gray, mode == 2 || mode == 3 || mode == 4);
+            texture(unit, "$detail", kGray, mode == 2 || mode == 3 || mode == 4);
             const auto scale = DetailScale(params);
             out->vsConstants[52] = {scale.x(), 0, 0, 0};
             out->vsConstants[53] = {0, scale.y(), 0, 0};
@@ -658,7 +683,7 @@ private:
         const auto selfIllumTint = GetColor(params, "$selfillumtint", {1, 1, 1, 0});
         const float tintFactor = params.getInt("$notint") ? -1.f : params.getInt("$blendtintbybasealpha") ? 0.f : 1.f;
         const auto loadEnvmap = [&](int unit) {
-            return params.has("$envmap") && LoadEnvmap(params, out->addTexture(unit, QOpenGLTexture::TargetCubeMap));
+            return params.has("$envmap") && LoadEnvmap(params, out->addTexture(unit, GlTexture::TargetCubeMap));
         };
         auto &combo = out->combo;
         if (bump || diffuseWarp)
@@ -669,8 +694,8 @@ private:
             // An explicit or base-alpha mask cannot be sampled by the bump variant; normal alpha takes precedence.
             const bool envmap = (!bump || envmapFromNormal ||
                                  (!params.getInt("$basealphaenvmapmask") && !params.has("$envmapmask"))) && loadEnvmap(1);
-            const bool lightwarp = diffuseWarp && !selfIllumFresnel && texture(9, "$lightwarptexture", Qt::white, false);
-            params.getTexture(out->addTexture(3), "$bumpmap", QColor(128, 128, 255), false);
+            const bool lightwarp = diffuseWarp && !selfIllumFresnel && texture(9, "$lightwarptexture", kWhite, false);
+            params.getTexture(out->addTexture(3), "$bumpmap", kFlatNormal, false);
             if (envmap)
             {
                 ps[0] = GammaToLinear(GetColor(params, "$envmaptint", {1, 1, 1, 0}));
@@ -678,10 +703,10 @@ private:
                 ps[2] = {contrast, contrast, contrast, 0};
                 ps[3] = GetColor(params, "$envmapsaturation", {1, 1, 1, 0});
             }
-            ps[4] = QVector4D(selfIllumTint.toVector3D(), detailMode >= 0 ? params.getFloat("$detailblendfactor", 1) : 1);
+            ps[4] = Vec4(selfIllumTint.toVector3D(), detailMode >= 0 ? params.getFloat("$detailblendfactor", 1) : 1);
             if (selfIllumFresnel)
             {
-                QVector4D minMaxExp{0, 1, 1, 0};
+                Vec4 minMaxExp{0, 1, 1, 0};
                 params.getVector("$selfillumfresnelminmaxexp", minMaxExp);
                 const float bias = minMaxExp.y() != 0 ? minMaxExp.x() / minMaxExp.y() : 0;
                 ps[11] = {1 - bias, bias, minMaxExp.z(), minMaxExp.y()};
@@ -703,8 +728,8 @@ private:
         {
             const int detailMode = detail(2, 10);
             const bool envmap = loadEnvmap(1);
-            const bool envmapMask = texture(4, "$envmapmask", Qt::white, false);
-            const bool selfIllumMask = selfIllum && texture(11, "$selfillummask", Qt::white, false);
+            const bool envmapMask = texture(4, "$envmapmask", kWhite, false);
+            const bool selfIllumMask = selfIllum && texture(11, "$selfillummask", kWhite, false);
             const bool selfIllumInEnvmapMask = params.getInt("$selfillum_envmapmask_alpha") != 0 && envmapMask;
             const bool baseAlphaEnvmapMask = params.getInt("$basealphaenvmapmask") != 0;
             if (envmap)
@@ -713,8 +738,8 @@ private:
                 const float contrast = params.getFloat("$envmapcontrast");
                 ps[2] = {contrast, contrast, contrast, 0};
             }
-            ps[3] = QVector4D(GetColor(params, "$envmapsaturation", {1, 1, 1, 0}).toVector3D(), selfIllumMask);
-            ps[4] = QVector4D(selfIllumTint.toVector3D(), detailMode >= 0 ? params.getFloat("$detailblendfactor", 1) : 1);
+            ps[3] = Vec4(GetColor(params, "$envmapsaturation", {1, 1, 1, 0}).toVector3D(), selfIllumMask);
+            ps[4] = Vec4(selfIllumTint.toVector3D(), detailMode >= 0 ? params.getFloat("$detailblendfactor", 1) : 1);
             if (detailMode >= 0)
                 ps[10] = GammaToLinear(GetColor(params, "$detailtint", {1, 1, 1, 0}));
             ps[11] = {params.getFloat("$selfillummaskscale", 1), 0, 0, 0};
@@ -734,9 +759,9 @@ private:
         // SFM phong draw (0x100380F0): bPhongHalfLambert is true unless $phongdisablehalflambert is set.
         const bool phongHalfLambert = params.getInt("$phongdisablehalflambert") == 0;
         const bool exponentTexture = params.has("$phongexponenttexture");
-        params.getTexture(out->addTexture(7), "$phongexponenttexture", Qt::white, false);
-        const bool lightwarp = texture(2, "$lightwarptexture", Qt::white, false);
-        const bool phongWarp = texture(1, "$phongwarptexture", Qt::white, false);
+        params.getTexture(out->addTexture(7), "$phongexponenttexture", kWhite, false);
+        const bool lightwarp = texture(2, "$lightwarptexture", kWhite, false);
+        const bool phongWarp = texture(1, "$phongwarptexture", kWhite, false);
         const int detailMode = detail(13, 7);
         const bool envmap = loadEnvmap(8);
         const bool normalAlphaEnvmapMask = envmap && params.getInt("$normalmapalphaenvmapmask") != 0;
@@ -747,37 +772,37 @@ private:
         bool opaqueNormalAlpha = false;
         if (params.getInt("$bumpmapalphaphongmask", 1) == 0 && !baseAlphaPhongMask && !baseLuminancePhongMask && params.has("$bumpmap"))
         {
-            if (!normalAlphaEnvmapMask && QOpenGLTexture::hasFeature(QOpenGLTexture::Swizzle))
+            if (!normalAlphaEnvmapMask && out->base.swizzleAvailable())
                 opaqueNormalAlpha = true;
             else
-                out->ignored.append(QStringLiteral("$bumpmapalphaphongmask (SFM cannot separate Phong and envmap normal alpha, or GL lacks swizzle)"));
+                out->ignored.push_back("$bumpmapalphaphongmask (SFM cannot separate Phong and envmap normal alpha, or GL lacks swizzle)");
         }
-        params.getTexture(out->addTexture(3), "$bumpmap", QColor(128, 128, 255), false, nullptr, opaqueNormalAlpha);
-        const bool selfIllumMask = selfIllum && texture(14, "$selfillummask", Qt::white, false);
+        params.getTexture(out->addTexture(3), "$bumpmap", kFlatNormal, false, nullptr, opaqueNormalAlpha);
+        const bool selfIllumMask = selfIllum && texture(14, "$selfillummask", kWhite, false);
         if (selfIllum && !selfIllumMask)
-            UploadSolidColor(out->addTexture(14), Qt::black);
+            UploadSolidColor(out->addTexture(14), kBlack);
         const bool selfIllumFresnel = selfIllum && params.getInt("$selfillumfresnel") != 0;
         const bool rimLight = params.getInt("$rimlight") != 0;
 
         const float exponent = params.getFloat("$phongexponent");
-        QVector4D fresnelBoost{0, 0.5f, 1, params.getFloat("$phongboost", 1)};
+        Vec4 fresnelBoost{0, 0.5f, 1, params.getFloat("$phongboost", 1)};
         if (!std::isfinite(exponent) || exponent < 0 || !std::isfinite(fresnelBoost.w()))
-            params.fail(QStringLiteral("invalid Phong exponent or boost"));
+            params.fail("invalid Phong exponent or boost");
         params.getVector("$phongfresnelranges", fresnelBoost);
         auto tint = GetColor(params, "$phongtint", {1, 1, 1, 4});
         if (rimLight)
             tint.setW(std::max(params.getFloat("$rimlightexponent", 4), 1.f));
         const bool albedoTint = params.getInt("$phongalbedotint") != 0;
         if (tint.toVector3D().isNull()) // no constant tint: the exponent map's albedo tint, or white
-            tint = albedoTint && exponentTexture ? QVector4D(-1, 0, 0, tint.w()) : QVector4D(1, 1, 1, tint.w());
+            tint = albedoTint && exponentTexture ? Vec4(-1, 0, 0, tint.w()) : Vec4(1, 1, 1, tint.w());
 
-        ps[0] = QVector4D(selfIllumTint.toVector3D(),
+        ps[0] = Vec4(selfIllumTint.toVector3D(),
                           detailMode >= 0 ? params.getFloat("$detailblendfactor", 1) : params.getFloat("$phongalbedoboost", 1));
         if (envmap)
-            ps[2] = QVector4D(GetColor(params, "$envmaptint", {1, 1, 1, 0}).toVector3D(), normalAlphaEnvmapMask);
+            ps[2] = Vec4(GetColor(params, "$envmaptint", {1, 1, 1, 0}).toVector3D(), normalAlphaEnvmapMask);
         if (selfIllumFresnel)
         {
-            QVector4D minMaxExp{0, 1, 1, 0};
+            Vec4 minMaxExp{0, 1, 1, 0};
             params.getVector("$selfillumfresnelminmaxexp", minMaxExp);
             const float bias = minMaxExp.y() != 0 ? minMaxExp.x() / minMaxExp.y() : 0;
             ps[3] = {1 - bias, bias, minMaxExp.z(), minMaxExp.y()};
@@ -806,8 +831,8 @@ private:
     {
         auto out = std::make_unique<EyeMaterial>();
         out->shader = refract ? static_cast<const Shader *>(&m_eyeRefract) : &m_eyes;
-        params.getTexture(out->base, "$basetexture", Qt::white, true);
-        params.getTexture(out->iris, "$iris", Qt::white, true);
+        params.getTexture(out->base, "$basetexture", kWhite, true);
+        params.getTexture(out->iris, "$iris", kWhite, true);
         params.accept({"$model", "$surfaceprop", "$nodecal"});
         const bool halfLambert = params.getInt("$halflambert") != 0;
         auto &combo = out->combo;
@@ -820,12 +845,12 @@ private:
             return out;
         }
 
-        params.getTexture(out->cornea, "$corneatexture", QColor(128, 128, 0, 0), false);
-        params.getTexture(out->ambientOccl, "$ambientoccltexture", Qt::white, true);
+        params.getTexture(out->cornea, "$corneatexture", kEmptyCornea, false);
+        params.getTexture(out->ambientOccl, "$ambientoccltexture", kWhite, true);
         LoadEnvmap(params, out->envmap, true);
         const bool lightwarp = params.has("$lightwarptexture");
         if (lightwarp)
-            params.getTexture(out->lightwarp, "$lightwarptexture", Qt::white, false);
+            params.getTexture(out->lightwarp, "$lightwarptexture", kWhite, false);
         const bool sphereTexKill = params.getInt("$spheretexkillcombo") != 0;
         const bool raytraceSphere = params.getInt("$raytracesphere") != 0;
         // EyeRefract_dx9 dynamic state (0x10018420) and its parameter defaults.

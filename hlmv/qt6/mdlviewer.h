@@ -11,6 +11,7 @@
 #include "viewport.h"
 
 class ControlPanel;
+class QOpenGLWidget;
 
 class MDLViewer : public mxWindow
 {
@@ -27,7 +28,7 @@ protected:
 private:
     void Refresh();
     void initRecentFiles();
-    void chooseColor(QColor &color);
+    QColor chooseColor(const QColor &color);
 
     mxMenuBar *mb = nullptr;
     mxMenu *menuOptions = nullptr;

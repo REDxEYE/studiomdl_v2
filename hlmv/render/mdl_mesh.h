@@ -2,14 +2,12 @@
 
 #include <cstdint>
 #include <span>
+#include <string>
+#include <string_view>
 #include <vector>
 
-#include <QString>
-#include <QStringList>
-#include <QMatrix4x4>
-#include <QVector3D>
-
 #include "mdl_flex.h"
+#include "render_math.h"
 
 struct Vertex
 {
@@ -40,14 +38,14 @@ struct VertexWeights
 struct MdlAttachment
 {
     int bone;
-    QMatrix4x4 local; // attachment to bone
+    Mat4 local; // attachment to bone
 };
 
 // mstudioeyeball_t fields studiorender's R_StudioEyeballPosition reads.
 struct MdlEyeball
 {
     int bone;
-    QVector3D org, up, forward;
+    Vec3 org, up, forward;
     float zoffset, radius, irisScale;
 };
 
@@ -55,34 +53,34 @@ struct MdlEyeball
 struct MdlMouth
 {
     int bone;
-    QVector3D forward;
+    Vec3 forward;
     int flexdesc;
 };
 
 // Header data shown by HLMV's Model, Sequence, Bones and Attachments tabs.
 struct MdlInfo
 {
-    QStringList bones, attachments, bodyParts, sequences;
-    QStringList surfaceProps; // per bone
+    std::vector<std::string> bones, attachments, bodyParts, sequences;
+    std::vector<std::string> surfaceProps; // per bone
     bool autoHitboxes = false;
-    std::vector<QStringList> bodyModels; // submodel names per body part
+    std::vector<std::vector<std::string>> bodyModels; // submodel names per body part
     int lodCount = 1;
     int boneControllers = 0, hitboxes = 0, hitboxSets = 0, skinFamilies = 0;
-    QVector3D hullMin, hullMax;
+    Vec3 hullMin, hullMax;
 };
 
 struct MdlHitbox
 {
     int bone, group;
-    QVector3D min, max;
-    QVector3D angles; // pitch, yaw, roll degrees (angOffsetOrientation)
+    Vec3 min, max;
+    Vec3 angles; // pitch, yaw, roll degrees (angOffsetOrientation)
     float radius;     // capsule radius; 0 for boxes
-    QString name;
+    std::string name;
 };
 
 struct MdlHitboxSet
 {
-    QString name;
+    std::string name;
     std::vector<MdlHitbox> boxes;
 };
 
@@ -91,9 +89,9 @@ struct MdlMesh
     std::vector<Vertex> vertices; // bind pose for skinned models (skin with SkinVertices), model space for static props
     std::vector<uint32_t> indices;
     std::vector<MeshBatch> batches;
-    QStringList textures;
-    QStringList materialPaths;
-    QVector3D center;
+    std::vector<std::string> textures;
+    std::vector<std::string> materialPaths;
+    Vec3 center;
     bool hasTangents;
     float radius;
     MdlInfo info;
@@ -101,8 +99,8 @@ struct MdlMesh
     std::vector<int16_t> skinTable;               // families x skinRefs texture indices
     int skinRefs = 0;
     std::vector<VertexWeights> weights;           // per vertex; empty for static props
-    std::vector<QMatrix4x4> poseToBone;           // inverse bind pose per bone (mstudiobone_t::poseToBone)
-    std::vector<QMatrix4x4> bones;                // rest pose bone-to-model, or inverse bind for static props
+    std::vector<Mat4> poseToBone;                 // inverse bind pose per bone (mstudiobone_t::poseToBone)
+    std::vector<Mat4> bones;                      // rest pose bone-to-model, or inverse bind for static props
     std::vector<int> boneParents;
     std::vector<MdlAttachment> attachments;
     std::vector<MdlHitboxSet> hitboxSets;
@@ -117,10 +115,10 @@ struct MdlMesh
     }
 };
 
-MdlMesh LoadMdlMesh(const QString &path);
+MdlMesh LoadMdlMesh(std::string_view path); // UTF-8 path; throws std::runtime_error
 
 // Linear blend skinning: out = sum(weight * boneToModel[bone] * poseToBone[bone]) applied to base.
-void SkinVertices(const MdlMesh &mesh, std::span<const Vertex> base, std::span<const QMatrix4x4> boneToModel,
+void SkinVertices(const MdlMesh &mesh, std::span<const Vertex> base, std::span<const Mat4> boneToModel,
                   std::vector<Vertex> &out);
 
 // Bounds of the indexed vertices -> mesh.center/radius; false (mesh unchanged) when degenerate or non-finite.

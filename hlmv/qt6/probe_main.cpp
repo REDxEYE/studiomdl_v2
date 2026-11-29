@@ -1,4 +1,5 @@
-#include "viewport.h"
+#include "qt_viewport.h"
+#include "qt_types.h"
 
 #include <exception>
 
@@ -22,7 +23,8 @@ int main(int argc, char **argv)
     const QString path = count == 4 ? args[3] : QString();
     try
     {
-        auto window = CreateSfmViewport(args[1], args[2], path, path.isEmpty() ? MdlMesh{} : LoadMdlMesh(path), check, checker);
+        auto window = std::make_unique<QtViewport>(ModelRenderer::Options{FromQt(args[1]), FromQt(args[2]),
+            FromQt(path), {}, check, checker}, path.isEmpty() ? MdlMesh{} : LoadMdlMesh(FromQt(path)));
         window->show();
         return app.exec();
     }

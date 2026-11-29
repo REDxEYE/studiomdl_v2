@@ -18,7 +18,7 @@
 #include <QSignalBlocker>
 #include <QTabWidget>
 
-#include "game_filesystem.h"
+#include "qt_types.h"
 #include "studio_anim.h"
 #include "viewport.h"
 
@@ -50,29 +50,19 @@ void CJiggleWindow::Init()
     // Every edit goes through the selected bone's current rule.
     const auto edit = [this](auto change) {
         const int bone = Selected();
-        if (bone < 0 || !m_current[bone])
+        if (bone < 0 || !m_editor.Rule(bone))
             return;
-        auto rule = *m_current[bone];
+        auto rule = *m_editor.Rule(bone);
         change(rule);
         Apply(bone, rule);
     };
     auto *tabs = new QTabWidget(this);
-    m_editor = tabs;
+    m_tabs = tabs;
     const auto checkGroup = [&](QGroupBox *box, uint32_t flag) {
         box->setCheckable(true);
         m_groups.emplace_back(box, flag);
         QObject::connect(box, &QGroupBox::toggled, this, [this, edit, flag](bool on) {
-            edit([&](JiggleParams &rule) {
-                constexpr uint32_t tip = JiggleParams::Flexible | JiggleParams::Rigid;
-                if (flag & tip)
-                {
-                    rule.flags &= ~(flag | JiggleParams::LengthConstraint);
-                    if (on)
-                        rule.flags = (rule.flags & ~tip) | flag | JiggleParams::LengthConstraint;
-                }
-                else
-                    rule.flags = on ? rule.flags | flag : rule.flags & ~flag;
-            });
+            edit([&](JiggleParams &rule) { SetJiggleFlag(rule, flag, on); });
             ShowRule();
         });
     };
@@ -131,9 +121,7 @@ void CJiggleWindow::Init()
     field(flexibleForm, QStringLiteral("Pitch damping:"), &JiggleParams::pitchDamping, Positive, 0.1);
     m_lengthFlex = new QCheckBox(QStringLiteral("Allow length flex"), flexibleForm->parentWidget());
     QObject::connect(m_lengthFlex, &QCheckBox::clicked, this, [edit](bool flex) {
-        edit([&](JiggleParams &rule) {
-            rule.flags = flex ? rule.flags & ~JiggleParams::LengthConstraint : rule.flags | JiggleParams::LengthConstraint;
-        });
+        edit([&](JiggleParams &rule) { SetJiggleLengthFlex(rule, flex); });
     });
     flexibleForm->addRow(m_lengthFlex);
     field(flexibleForm, QStringLiteral("Along stiffness:"), &JiggleParams::alongStiffness, Positive, 1);
@@ -178,19 +166,14 @@ void CJiggleWindow::Init()
         const int bone = Selected();
         if (bone < 0)
             return;
-        if (on) // the rule this bone had last, else the file's, else studiomdl's defaults
-            Apply(bone, m_stash[bone] ? m_stash[bone] : m_saved[bone] ? m_saved[bone] : JiggleParams{});
-        else
-        {
-            m_stash[bone] = m_current[bone];
-            Apply(bone, std::nullopt);
-        }
+        auto *animation = m_settings.animation.get();
+        Applied(on ? m_editor.Enable(bone, animation) : m_editor.Disable(bone, animation));
         ShowRule();
     });
     QObject::connect(m_revert, &QPushButton::clicked, this, [this] {
         if (const int bone = Selected(); bone >= 0)
         {
-            Apply(bone, m_saved[bone]);
+            Applied(m_editor.Revert(bone, m_settings.animation.get()));
             ShowRule();
         }
     });
@@ -207,7 +190,7 @@ void CJiggleWindow::Init()
     head->addWidget(m_revert);
     head->addWidget(m_save);
     layout->addLayout(head, 0, 1, 2, 1);
-    layout->addWidget(m_editor, 2, 1);
+    layout->addWidget(m_tabs, 2, 1);
     layout->addWidget(m_status, 3, 1);
     layout->setColumnStretch(0, 1);
     layout->setColumnStretch(1, 4);
@@ -215,87 +198,58 @@ void CJiggleWindow::Init()
     ShowRule();
 }
 
-void CJiggleWindow::OnLoadModel(const QString &path, const QStringList &bones)
+void CJiggleWindow::OnLoadModel(const std::string &path, const std::vector<std::string> &bones)
 {
-    m_path = path;
-    m_bones = bones;
-    m_states.clear();
-    m_saved.clear();
-    QString error;
-    try
-    {
-        const auto mdl = ReadAssetFile(path, 512 * 1024 * 1024);
-        m_states = ReadJiggleStates(mdl);
-        m_saved = ReadJiggleBones(mdl);
-        if (m_states.size() != size_t(bones.size()))
-            throw std::runtime_error("bone count does not match the loaded model");
-    }
-    catch (const std::exception &failure)
-    {
-        error = QString::fromUtf8(failure.what());
-        m_states.clear();
-        m_saved.clear();
-    }
-    m_current = m_saved;
-    m_stash.assign(m_saved.size(), std::nullopt);
+    const auto error = m_editor.Load(path, bones);
     {
         const QSignalBlocker quiet(m_list);
         m_list->clear();
-        for (qsizetype i = 0; i < qsizetype(m_states.size()); ++i)
-            m_list->addItem(bones[i]);
-        const auto first = std::ranges::find_if(m_saved, [](const auto &rule) { return rule.has_value(); });
-        m_list->setCurrentRow(m_saved.empty() ? -1 : first != m_saved.end() ? int(first - m_saved.begin()) : 0);
+        for (int i = 0; i < m_editor.Count(); ++i)
+            m_list->addItem(ToQt(m_editor.Bone(i)));
+        m_list->setCurrentRow(m_editor.FirstRule());
     }
     ShowRule();
-    if (!error.isEmpty())
-        m_status->setText(Error(error));
+    if (!error.empty())
+        m_status->setText(Error(ToQt(error)));
 }
 
 int CJiggleWindow::Selected() const
 {
     const int row = m_list->currentRow();
-    return row >= 0 && size_t(row) < m_states.size() ? row : -1;
+    return m_editor.Valid(row) ? row : -1;
 }
 
 void CJiggleWindow::Apply(int bone, const std::optional<JiggleParams> &rule)
 {
-    try
+    Applied(m_editor.Apply(bone, rule, m_settings.animation.get()));
+}
+
+void CJiggleWindow::Applied(const std::string &error)
+{
+    if (!error.empty())
     {
-        if (const auto &animation = m_settings.animation; animation && !animation->SetJiggle(bone, rule))
-        {
-            m_status->setText(Error(m_bones[bone] + QStringLiteral(" already has another procedural rule")));
-            return;
-        }
-    }
-    catch (const std::exception &failure)
-    {
-        m_status->setText(Error(QString::fromUtf8(failure.what())));
+        m_status->setText(Error(ToQt(error)));
         return;
     }
-    m_current[bone] = rule;
     UpdateRows();
     m_panel->redraw();
 }
 
 void CJiggleWindow::UpdateRows()
 {
-    const auto filter = m_filter->text().trimmed();
-    int unsaved = 0;
-    for (size_t i = 0; i < m_states.size(); ++i)
+    const auto filter = FromQt(m_filter->text());
+    const int unsaved = m_editor.EditedCount();
+    for (int i = 0; i < m_editor.Count(); ++i)
     {
-        const bool edited = m_current[i] != m_saved[i];
-        unsaved += edited;
-        auto *item = m_list->item(int(i));
-        item->setText((edited ? QStringLiteral("* ") : QString()) + m_bones[int(i)] +
-                      (m_current[i] ? QStringLiteral("  [jiggle]")
-                                    : m_states[i] == JiggleState::OtherProcedural ? QStringLiteral("  [procedural]") : QString()));
-        item->setHidden(!filter.isEmpty() && !m_bones[int(i)].contains(filter, Qt::CaseInsensitive));
+        auto *item = m_list->item(i);
+        item->setText(ToQt(m_editor.RowText(i)));
+        item->setHidden(!m_editor.RowMatches(i, filter));
     }
     const int bone = Selected();
-    m_revert->setEnabled(bone >= 0 && m_current[bone] != m_saved[bone]);
+    m_revert->setEnabled(bone >= 0 && m_editor.Edited(bone));
     m_save->setEnabled(unsaved);
     m_save->setText(unsaved ? QStringLiteral("Save MDL (%1)").arg(unsaved) : QStringLiteral("Save MDL"));
-    auto status = m_path.toHtmlEscaped();
+    auto status = ToQt(m_editor.Path()).toHtmlEscaped();
     if (!m_settings.animation)
         status += QStringLiteral("<br>No sequences loaded: edits are saved but not previewed");
     if (unsaved)
@@ -306,14 +260,14 @@ void CJiggleWindow::UpdateRows()
 void CJiggleWindow::ShowRule()
 {
     const int bone = Selected();
-    const bool other = bone >= 0 && m_states[bone] == JiggleState::OtherProcedural;
-    const auto &current = bone >= 0 ? m_current[bone] : std::nullopt;
+    const bool other = bone >= 0 && m_editor.State(bone) == JiggleState::OtherProcedural;
+    const std::optional<JiggleParams> current = bone >= 0 ? m_editor.Rule(bone) : std::nullopt;
     const auto rule = current.value_or(JiggleParams{});
     m_enabled->setEnabled(bone >= 0 && !other);
     m_enabled->setToolTip(other ? QStringLiteral("This bone already has another procedural rule")
                                 : QStringLiteral("Give the selected bone a jiggle rule, or remove its rule"));
     m_enabled->setChecked(current.has_value());
-    m_editor->setEnabled(current.has_value());
+    m_tabs->setEnabled(current.has_value());
     m_lengthFlex->setChecked(!(rule.flags & JiggleParams::LengthConstraint));
     for (const auto &[box, flag] : m_groups)
     {
@@ -331,18 +285,13 @@ void CJiggleWindow::ShowRule()
 
 void CJiggleWindow::Save()
 {
-    JiggleEdits edits;
-    for (size_t i = 0; i < m_states.size(); ++i)
-        if (m_current[i] != m_saved[i])
-            edits[int(i)] = m_current[i];
-    if (edits.empty())
+    if (!m_editor.EditedCount())
         return;
     try
     {
-        const auto notes = SaveMdlJiggles(m_path, edits);
-        m_saved = m_current;
+        const auto notes = m_editor.Save();
         UpdateRows();
-        m_status->setText(m_status->text() + QStringLiteral("<br>") + notes.join(QStringLiteral(", ")).toHtmlEscaped());
+        m_status->setText(m_status->text() + QStringLiteral("<br>") + ToQt(notes).join(QStringLiteral(", ")).toHtmlEscaped());
     }
     catch (const std::exception &failure)
     {

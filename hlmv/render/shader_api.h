@@ -11,9 +11,8 @@
 #include <optional>
 #include <string>
 
-#include <QOpenGLShaderProgram>
-#include <QVector3D>
-#include <QVector4D>
+#include "render_gl.h"
+#include "render_math.h"
 
 class Material;
 class MaterialParams;
@@ -29,7 +28,7 @@ struct ShaderCombo
 // One linked program; the Shader that initialised it fills the vertex input locations (-1 = unused).
 struct ShaderProgram
 {
-    QOpenGLShaderProgram gl;
+    GlProgram gl;
     ShaderCombo combo;
     int position = -1, uv = -1, normal = -1, tangent = -1, color = -1;
     int delta = -1, deltaNormal = -1; // POSITION1 / NORMAL1 flex delta streams, fed a constant zero
@@ -42,26 +41,26 @@ struct ProgramContext
 {
     bool textured = false; // real MDL geometry and materials, not the probe quad or checker
     bool hasTangents = false;
-    QVector3D center;      // model centre, where distant lights are packed around
+    Vec3 center;           // model centre, where distant lights are packed around
 };
 
 // Per-frame engine state: HLMV's one directional light and uniform ambient cube.
 struct FrameState
 {
-    QVector3D camera;         // model space
-    QVector3D lightDirection; // direction of travel
-    QVector3D center;
-    QVector4D light{1, 1, 1, 1}, ambient{0.3f, 0.3f, 0.3f, 1};
+    Vec3 camera;         // model space
+    Vec3 lightDirection; // direction of travel
+    Vec3 center;
+    Vec4 light{1, 1, 1, 1}, ambient{0.3f, 0.3f, 0.3f, 1};
     bool specular = true;
     // studiorender's R_MouthSetupVertexShader for mouth 0: -forward in model space and the mouth flex weight
     // (Teeth's $forward, $illumfactor); unset for models without mouths, where the VMT values apply.
-    std::optional<QVector4D> mouth;
+    std::optional<Vec4> mouth;
 };
 
 // studiorender's per-eyeball state (R_StudioEyeballPosition) as SetEyeMaterialVars hands it to eye shaders.
 struct EyeState
 {
-    QVector4D origin, up, irisU, irisV;
+    Vec4 origin, up, irisU, irisV;
 };
 
 class Shader

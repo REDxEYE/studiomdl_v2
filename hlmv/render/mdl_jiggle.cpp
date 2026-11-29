@@ -1,42 +1,62 @@
 #include "mdl_jiggle.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <format>
 #include <memory>
 #include <stdexcept>
 
-#include <QDir>
-#include <QFile>
-#include <QFileInfo>
-#include <QSaveFile>
-
+#include "game_filesystem.h"
 #include "studio.h"
+#include "tier1_v2/path_utils.hpp"
+#include "tier1_v2/string_utils.hpp"
 
 static_assert(sizeof(JiggleParams) == sizeof(mstudiojigglebone_t));
 
 namespace
 {
-[[noreturn]] void Fail(const QString &message) { throw std::runtime_error(message.toStdString()); }
+namespace fs = std::filesystem;
 
-const studiohdr_t *Header(const QByteArray &mdl)
+[[noreturn]] void Fail(const std::string_view message) { throw std::runtime_error(std::string(message)); }
+
+const studiohdr_t *Header(const std::string_view mdl)
 {
-    if (mdl.size() < qsizetype(sizeof(studiohdr_t)))
-        Fail(QStringLiteral("truncated MDL header"));
-    const auto *hdr = reinterpret_cast<const studiohdr_t *>(mdl.constData());
-    if (hdr->id != IDSTUDIOHEADER || hdr->version != STUDIO_VERSION || hdr->length != mdl.size() || mdl.size() % 4)
-        Fail(QStringLiteral("expected an intact IDST MDL v49"));
+    if (mdl.size() < sizeof(studiohdr_t))
+        Fail("truncated MDL header");
+    const auto *hdr = reinterpret_cast<const studiohdr_t *>(mdl.data());
+    if (hdr->id != IDSTUDIOHEADER || hdr->version != STUDIO_VERSION || hdr->length < 0 ||
+        size_t(hdr->length) != mdl.size() || mdl.size() % 4)
+        Fail("expected an intact IDST MDL v49");
     if (hdr->numbones < 0 || hdr->numbones > MAXSTUDIOBONES || hdr->boneindex < 0 ||
-        hdr->boneindex + qint64(hdr->numbones) * qint64(sizeof(mstudiobone_t)) > mdl.size())
-        Fail(QStringLiteral("bone table outside the MDL"));
+        hdr->boneindex + std::int64_t(hdr->numbones) * std::int64_t(sizeof(mstudiobone_t)) > std::int64_t(mdl.size()))
+        Fail("bone table outside the MDL");
     return hdr;
 }
 
 size_t BoneOffset(const studiohdr_t *hdr, int bone) { return size_t(hdr->boneindex) + size_t(bone) * sizeof(mstudiobone_t); }
 
 bool IsJiggle(const mstudiobone_t &bone) { return bone.procindex != 0 && bone.proctype == ProcBoneType::Jiggle; }
+
+// Strict read of exactly `path` (no case-insensitive lookup, unlike ReadAssetFile), so a write back goes to the file read.
+std::string ReadFile(const std::string &path)
+{
+    const std::unique_ptr<std::FILE, decltype(&std::fclose)> file(vstd::paths::open_file(path, "rb"), &std::fclose);
+    if (!file)
+        Fail(path + ": " + std::strerror(errno));
+    std::string bytes;
+    char buffer[1 << 16];
+    for (size_t read; (read = std::fread(buffer, 1, sizeof(buffer), file.get())) > 0;)
+        bytes.append(buffer, read);
+    if (std::ferror(file.get()))
+        Fail(path + ": read error");
+    return bytes;
+}
 } // namespace
 
-std::vector<JiggleState> ReadJiggleStates(const QByteArray &mdl)
+std::vector<JiggleState> ReadJiggleStates(const std::string_view mdl)
 {
     const auto *hdr = Header(mdl);
     std::vector<JiggleState> states(hdr->numbones);
@@ -46,17 +66,17 @@ std::vector<JiggleState> ReadJiggleStates(const QByteArray &mdl)
     return states;
 }
 
-std::vector<std::optional<JiggleParams>> ReadJiggleBones(const QByteArray &mdl)
+std::vector<std::optional<JiggleParams>> ReadJiggleBones(const std::string_view mdl)
 {
     const auto *hdr = Header(mdl);
     std::vector<std::optional<JiggleParams>> rules(hdr->numbones);
     for (int i = 0; i < hdr->numbones; ++i)
         if (const auto *bone = hdr->pBone(i); IsJiggle(*bone))
         {
-            const auto offset = qint64(BoneOffset(hdr, i)) + bone->procindex;
-            if (offset < 0 || offset + qint64(sizeof(JiggleParams)) > mdl.size())
-                Fail(QStringLiteral("jiggle rule of bone %1 outside the MDL").arg(i));
-            std::memcpy(&rules[i].emplace(), mdl.constData() + offset, sizeof(JiggleParams));
+            const auto offset = std::int64_t(BoneOffset(hdr, i)) + bone->procindex;
+            if (offset < 0 || offset + std::int64_t(sizeof(JiggleParams)) > std::int64_t(mdl.size()))
+                Fail(std::format("jiggle rule of bone {} outside the MDL", i));
+            std::memcpy(&rules[i].emplace(), mdl.data() + offset, sizeof(JiggleParams));
         }
     return rules;
 }
@@ -65,7 +85,7 @@ bool ApplyJiggle(std::byte *mdl, JiggleStorage &storage, int bone, const std::op
 {
     auto *hdr = reinterpret_cast<studiohdr_t *>(mdl);
     if (bone < 0 || bone >= hdr->numbones)
-        Fail(QStringLiteral("bone %1 out of range").arg(bone));
+        Fail(std::format("bone {} out of range", bone));
     auto &target = const_cast<mstudiobone_t &>(*hdr->pBone(bone));
     const auto boneOffset = BoneOffset(hdr, bone);
     const bool jiggle = IsJiggle(target);
@@ -102,47 +122,47 @@ bool ApplyJiggle(std::byte *mdl, JiggleStorage &storage, int bone, const std::op
     else
     {
         if (storage.end + sizeof(JiggleParams) > storage.capacity)
-            Fail(QStringLiteral("no room for another jiggle bone"));
+            Fail("no room for another jiggle bone");
         slot = storage.end;
         storage.end += sizeof(JiggleParams);
     }
     std::memcpy(mdl + slot, &*params, sizeof(JiggleParams));
     target.proctype = ProcBoneType::Jiggle;
-    target.procindex = int(qint64(slot) - qint64(boneOffset));
+    target.procindex = int(std::int64_t(slot) - std::int64_t(boneOffset));
     procedural(true);
     return true;
 }
 
-int32_t MdlChecksum(const QByteArray &mdl)
+int32_t MdlChecksum(const std::string_view mdl)
 {
     constexpr size_t field = 8; // studiohdr_t::checksum, after id and version
     uint32_t sum = 0;
-    for (size_t offset = 0; offset + 4 <= size_t(mdl.size()); offset += 4)
+    for (size_t offset = 0; offset + 4 <= mdl.size(); offset += 4)
     {
         uint32_t word = sum; // studiomdl updates the field every step, so its own word reads the running sum
         if (offset != field)
-            std::memcpy(&word, mdl.constData() + offset, sizeof(word));
+            std::memcpy(&word, mdl.data() + offset, sizeof(word));
         sum = (sum << 1) + ((sum & 0x8000000) ? 1 : 0) + word;
     }
     return int32_t(sum);
 }
 
-QByteArray RebuildMdlJiggles(QByteArray mdl, const JiggleEdits &edits)
+std::string RebuildMdlJiggles(std::string mdl, const JiggleEdits &edits)
 {
     const auto states = ReadJiggleStates(mdl);
-    qint64 added = 0;
+    std::int64_t added = 0;
     for (const auto &[bone, params] : edits)
     {
         if (bone < 0 || size_t(bone) >= states.size())
-            Fail(QStringLiteral("bone %1 out of range").arg(bone));
+            Fail(std::format("bone {} out of range", bone));
         if (states[bone] == JiggleState::OtherProcedural)
-            Fail(QStringLiteral("bone %1 already has another procedural rule").arg(bone));
+            Fail(std::format("bone {} already has another procedural rule", bone));
         added += params && states[bone] == JiggleState::None ? 1 : !params && states[bone] == JiggleState::Jiggle ? -1 : 0;
     }
     const auto length = mdl.size();
     if (added > 0)
-        mdl.resize(length + added * qsizetype(sizeof(JiggleParams)), '\0');
-    JiggleStorage storage{size_t(length), size_t(mdl.size()), {}};
+        mdl.resize(length + size_t(added) * sizeof(JiggleParams), '\0');
+    JiggleStorage storage{length, mdl.size(), {}};
     auto *data = reinterpret_cast<std::byte *>(mdl.data());
     for (bool removing : {true, false}) // removals first, so their slots take the new rules
         for (const auto &[bone, params] : edits)
@@ -154,77 +174,88 @@ QByteArray RebuildMdlJiggles(QByteArray mdl, const JiggleEdits &edits)
     return mdl;
 }
 
-QStringList SaveMdlJiggles(const QString &mdlPath, const JiggleEdits &edits)
+std::vector<std::string> SaveMdlJiggles(const std::string_view mdlPath, const JiggleEdits &edits)
 {
     struct Output
     {
-        QString path;
-        QByteArray bytes;
+        std::string path, bytes, original;
     };
-    const auto read = [](const QString &path) {
-        QFile file(path);
-        if (!file.open(QIODevice::ReadOnly))
-            Fail(path + QStringLiteral(": ") + file.errorString());
-        return file.readAll();
-    };
-    const auto original = read(mdlPath);
+    const auto original = ReadFile(std::string(mdlPath));
     const auto oldChecksum = Header(original)->checksum;
-    std::vector<Output> outputs{{mdlPath, RebuildMdlJiggles(original, edits)}};
-    const auto newChecksum = reinterpret_cast<const studiohdr_t *>(outputs.front().bytes.constData())->checksum;
+    std::vector<Output> outputs{{std::string(mdlPath), RebuildMdlJiggles(original, edits), original}};
+    const auto newChecksum = reinterpret_cast<const studiohdr_t *>(outputs.front().bytes.data())->checksum;
 
     // Companion files beside the model, matched case-insensitively like the SDK filesystem.
-    const QFileInfo info(mdlPath);
-    const auto stem = info.completeBaseName();
-    QStringList notes;
+    auto absolute = vstd::paths::make_absolute_path(mdlPath);
+    vstd::paths::fix_slashes(absolute, '/');
+    const std::string dir = vstd::paths::parent(absolute).empty() ? "/" : std::string(vstd::paths::parent(absolute));
+    const std::string stem(vstd::paths::file_base(absolute));
+    std::vector<std::string> notes;
     struct Companion
     {
         const char *suffix;
-        qsizetype offset; // of the checksum field
+        size_t offset; // of the checksum field
         bool required;
     };
     const Companion companions[] = {
         {".vvd", 8, true}, {".dx90.vtx", 16, true}, {".dx80.vtx", 16, false}, // vertexFileHeader_t / FileHeader_t
         {".sw.vtx", 16, false}, {".vtx", 16, false}, {".xbox.vtx", 16, false}, {".phy", 12, false}};
-    const auto entries = info.absoluteDir().entryList(QDir::Files);
+    std::vector<std::string> entries;
+    std::error_code ec;
+    for (fs::directory_iterator it(vstd::paths::to_fs(dir), ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_regular_file(ec))
+            entries.push_back(vstd::paths::to_utf8(it->path().filename()));
+    std::ranges::sort(entries);
     for (const auto &companion : companions)
     {
-        const auto wanted = stem + QLatin1String(companion.suffix);
-        const auto match = std::ranges::find_if(entries, [&](const QString &name) { return name.compare(wanted, Qt::CaseInsensitive) == 0; });
+        const auto wanted = stem + companion.suffix;
+        const auto match = std::ranges::find_if(entries, [&](const std::string &name) { return vstd::iequals(name, wanted); });
         if (match == entries.end())
         {
             if (companion.required)
-                Fail(wanted + QStringLiteral(" is missing"));
+                Fail(wanted + " is missing");
             continue;
         }
-        const auto path = info.absoluteDir().filePath(*match);
-        auto bytes = read(path);
+        const auto path = vstd::paths::join(dir, *match);
+        auto bytes = ReadFile(path);
         int32_t checksum = 0;
         if (bytes.size() >= companion.offset + 4)
-            std::memcpy(&checksum, bytes.constData() + companion.offset, 4);
+            std::memcpy(&checksum, bytes.data() + companion.offset, 4);
         if (bytes.size() < companion.offset + 4 || checksum != oldChecksum)
         {
             if (companion.required)
-                Fail(*match + QStringLiteral(" does not match the MDL checksum; not written"));
-            notes.append(QStringLiteral("skipped stale ") + *match);
+                Fail(*match + " does not match the MDL checksum; not written");
+            notes.push_back("skipped stale " + *match);
             continue;
         }
+        auto original = bytes;
         std::memcpy(bytes.data() + companion.offset, &newChecksum, 4);
-        outputs.push_back({path, std::move(bytes)});
+        outputs.push_back({path, std::move(bytes), std::move(original)});
     }
 
-    // Everything is staged before the first commit, so a failure while preparing leaves every file as it was.
-    std::vector<std::unique_ptr<QSaveFile>> files;
-    for (const auto &output : outputs)
+    // Everything is prepared before the first write, so a failure while preparing leaves every file as it was. Each file
+    // is replaced atomically by WriteAssetFile; one failing after others succeeded puts their old bytes back.
+    for (size_t i = 0; i < outputs.size(); ++i)
     {
-        auto &file = files.emplace_back(std::make_unique<QSaveFile>(output.path));
-        if (!file->open(QIODevice::WriteOnly) || file->write(output.bytes) != output.bytes.size())
-            Fail(output.path + QStringLiteral(": ") + file->errorString());
-    }
-    for (size_t i = 0; i < files.size(); ++i)
-    {
-        if (!files[i]->commit())
-            Fail(outputs[i].path + QStringLiteral(": ") + files[i]->errorString());
-        notes.prepend(QStringLiteral("wrote ") + QFileInfo(outputs[i].path).fileName());
+        try
+        {
+            WriteAssetFile(outputs[i].path, outputs[i].bytes);
+        }
+        catch (const std::exception &error)
+        {
+            std::string failed;
+            for (size_t j = 0; j < i; ++j)
+                try
+                {
+                    WriteAssetFile(outputs[j].path, outputs[j].original);
+                }
+                catch (const std::exception &)
+                {
+                    failed += (failed.empty() ? "" : ", ") + std::string(vstd::paths::file_name(outputs[j].path));
+                }
+            Fail(failed.empty() ? error.what() : std::string(error.what()) + "; could not restore " + failed);
+        }
+        notes.insert(notes.begin(), "wrote " + std::string(vstd::paths::file_name(outputs[i].path)));
     }
     return notes;
 }

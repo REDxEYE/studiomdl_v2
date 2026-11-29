@@ -1,14 +1,67 @@
 #include "material_proxies.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <format>
 #include <map>
 #include <limits>
 #include <numbers>
 
 #include "tier1/keyvalues.h"
+#include "tier1_v2/charconv_float.hpp"
+#include "tier1_v2/string_utils.hpp"
+
+namespace
+{
+using vstd::iequals;
+
+std::string_view Trim(std::string_view text)
+{
+    const auto first = text.find_first_not_of(" \t\n\v\f\r");
+    if (first == std::string_view::npos)
+        return {};
+    return text.substr(first, text.find_last_not_of(" \t\n\v\f\r") - first + 1);
+}
+
+float ToFloat(std::string_view text)
+{
+    float value = 0;
+    ParseVmtFloat(text, value);
+    return value;
+}
+
+std::vector<std::string_view> Words(std::string_view text)
+{
+    std::vector<std::string_view> words;
+    for (const auto word : vstd::split(text, " "))
+        if (!word.empty())
+            words.push_back(word);
+    return words;
+}
+} // namespace
+
+std::string LowerAscii(std::string_view text)
+{
+    std::string out(text);
+    vstd::make_lower_ascii(out);
+    return out;
+}
+
+bool ParseVmtFloat(std::string_view text, float &out)
+{
+    text = Trim(text);
+    if (text.starts_with('+') && !text.starts_with("+-"))
+        text.remove_prefix(1);
+    float value;
+    const auto [end, error] = vstd::from_chars_float(text.data(), text.data() + text.size(), value);
+    if (error != std::errc() || end != text.data() + text.size())
+        return false;
+    out = value;
+    return true;
+}
 
 enum class MaterialProxies::Op
 {
@@ -18,7 +71,7 @@ enum class MaterialProxies::Op
 };
 
 // The proxy table needs the private Op, so it lives in build().
-void MaterialProxies::build(KeyValues &block, const std::function<int(const QString &)> &frameCount)
+void MaterialProxies::build(KeyValues &block, const std::function<int(const std::string &)> &frameCount)
 {
     using enum Op;
     struct Def
@@ -43,18 +96,17 @@ void MaterialProxies::build(KeyValues &block, const std::function<int(const QStr
         {"benefactorlevel", {NoOp}}, {"buildingrescuelevel", {NoOp}}, {"wheatlyeyeglow", {NoOp}},
         {"animatedweaponsheen", {NoOp}},
     };
-    const auto name = QString::fromUtf8(block.GetName());
-    const auto lower = name.toLower().toStdString();
-    const auto it = table.find(lower);
+    const std::string name(block.GetName());
+    const auto it = table.find(LowerAscii(name));
     if (it == table.end())
     {
-        m_unsupported.append(QStringLiteral("proxy:") + name);
+        m_unsupported.push_back("proxy:" + name);
         // Whatever the proxy would write is unknown: taint its result variables (not its sources).
         for (auto *v = block.GetFirstValue(); v; v = v->GetNextValue())
         {
-            const auto key = QString::fromUtf8(v->GetName()).toLower();
-            if (key == QLatin1String("resultvar") || (key.endsWith(QLatin1String("var")) && !key.startsWith(QLatin1String("srcvar"))))
-                if (const int var = find(QString::fromUtf8(v->GetString())); var >= 0)
+            const auto key = LowerAscii(v->GetName());
+            if (key == "resultvar" || (key.ends_with("var") && !key.starts_with("srcvar")))
+                if (const int var = find(v->GetString()); var >= 0)
                     m_tainted[var] = true;
         }
         return;
@@ -66,14 +118,14 @@ void MaterialProxies::build(KeyValues &block, const std::function<int(const QStr
     s.op = it->second.op;
     std::copy(std::begin(it->second.constant), std::end(it->second.constant), s.constant);
     s.constantSize = it->second.size;
-    QString missing;
+    std::string missing;
     // A variable reference: found (or built in) or the proxy's Init fails and Source drops it.
     const auto ref = [&](const char *key, int &var, int *comp, bool required, bool read) {
-        const auto text = QString::fromUtf8(block.GetString(key)).trimmed();
-        if (text.isEmpty())
+        const auto text = Trim(block.GetString(key));
+        if (text.empty())
         {
             if (required)
-                missing = QString::fromLatin1(key);
+                missing = key;
             return;
         }
         var = find(text, comp);
@@ -84,13 +136,13 @@ void MaterialProxies::build(KeyValues &block, const std::function<int(const QStr
     };
     // CFloatInput: a number or a variable (optionally "[n]" component); `fallback` when absent.
     const auto input = [&](int slot, const char *key, float fallback) {
-        const auto text = QString::fromUtf8(block.GetString(key)).trimmed();
+        const auto text = Trim(block.GetString(key));
         auto &in = s.p[slot];
         in.literal = fallback;
-        if (text.isEmpty())
+        if (text.empty())
             return;
         float number;
-        if (std::sscanf(text.toUtf8().constData(), "%f", &number) == 1)
+        if (std::sscanf(std::string(text).c_str(), "%f", &number) == 1)
             in.literal = number;
         else if ((in.var = find(text, &in.comp)) < 0)
             missing = text;
@@ -141,12 +193,12 @@ void MaterialProxies::build(KeyValues &block, const std::function<int(const QStr
         break;
     case AnimatedTexture:
     {
-        const auto texture = QString::fromUtf8(block.GetString("animatedTextureVar")).trimmed();
+        const std::string texture(Trim(block.GetString("animatedTextureVar")));
         ref("animatedTextureFrameNumVar", s.res, nullptr, true, false);
-        s.frames = missing.isEmpty() ? frameCount(texture.toLower()) : 0;
-        if (missing.isEmpty() && s.frames <= 0)
+        s.frames = missing.empty() ? frameCount(LowerAscii(texture)) : 0;
+        if (missing.empty() && s.frames <= 0)
         {
-            m_unsupported.append(QStringLiteral("proxy:%1 (frames of %2 not loaded)").arg(name, texture));
+            m_unsupported.push_back(std::format("proxy:{} (frames of {} not loaded)", name, texture));
             return;
         }
         s.p[0].literal = block.GetFloat("animatedTextureFrameRate", 15);
@@ -155,14 +207,14 @@ void MaterialProxies::build(KeyValues &block, const std::function<int(const QStr
     }
     default: break;
     }
-    if (!missing.isEmpty())
+    if (!missing.empty())
     {
-        m_unsupported.append(QStringLiteral("proxy:%1 (missing variable %2)").arg(name, missing));
+        m_unsupported.push_back(std::format("proxy:{} (missing variable {})", name, missing));
         return;
     }
     if (std::ranges::any_of(s.reads, [&](int var) { return m_tainted[var]; }))
     {
-        m_unsupported.append(QStringLiteral("proxy:%1 (depends on an unsupported proxy)").arg(name));
+        m_unsupported.push_back(std::format("proxy:{} (depends on an unsupported proxy)", name));
         if (s.res >= 0)
             m_tainted[s.res] = true;
         return;
@@ -181,37 +233,37 @@ void MaterialProxies::build(KeyValues &block, const std::function<int(const QStr
 namespace
 {
 // CMaterialVar's string forms: "[x y z]" / "{r g b}" (0..255), the texture-transform matrix text, or a number.
-bool ParseVec(const QString &text, QVector4D &out, int &size)
+bool ParseVec(std::string_view text, Vec4 &out, int &size)
 {
-    const bool bytes = text.startsWith('{');
-    if (!(bytes || text.startsWith('[')) || text.size() < 3 || text.back() != (bytes ? '}' : ']'))
+    const bool bytes = text.starts_with('{');
+    if (!(bytes || text.starts_with('[')) || text.size() < 3 || text.back() != (bytes ? '}' : ']'))
         return false;
-    const auto parts = text.mid(1, text.size() - 2).split(' ', Qt::SkipEmptyParts);
+    const auto parts = Words(text.substr(1, text.size() - 2));
     if (parts.size() < 2 || parts.size() > 4)
         return false;
     out = {};
-    for (int i = 0; i < parts.size(); ++i)
-        out[i] = parts[i].toFloat() * (bytes ? 1.f / 255.f : 1.f);
+    for (size_t i = 0; i < parts.size(); ++i)
+        out[int(i)] = ToFloat(parts[i]) * (bytes ? 1.f / 255.f : 1.f);
     size = int(parts.size());
     return true;
 }
 
 // "center .5 .5 scale 1 1 rotate 0 translate 0 0" in any order, composed like TextureTransform.
-bool ParseMatrix(const QString &text, QMatrix4x4 &out)
+bool ParseMatrix(std::string_view text, Mat4 &out)
 {
-    const auto words = text.split(' ', Qt::SkipEmptyParts);
+    const auto words = Words(text);
     float center[2] = {.5f, .5f}, scale[2] = {1, 1}, rotate = 0, translate[2] = {0, 0};
     bool any = false;
-    for (int i = 0; i < words.size(); ++i)
+    for (size_t i = 0; i < words.size(); ++i)
     {
-        const auto word = words[i].toLower();
-        float *dst = word == QLatin1String("center") ? center : word == QLatin1String("scale") ? scale
-                   : word == QLatin1String("translate") ? translate : word == QLatin1String("rotate") ? &rotate : nullptr;
+        const auto word = LowerAscii(words[i]);
+        float *dst = word == "center" ? center : word == "scale" ? scale
+                   : word == "translate" ? translate : word == "rotate" ? &rotate : nullptr;
         if (!dst)
             continue;
         any = true;
         for (int c = 0; c < (dst == &rotate ? 1 : 2) && i + 1 < words.size(); ++c)
-            dst[c] = words[++i].toFloat();
+            dst[c] = ToFloat(words[++i]);
     }
     if (!any)
         return false;
@@ -240,33 +292,34 @@ int MaterialProxies::create(const std::string &name)
 }
 
 // CMaterial::FindVar: VMT variables plus the ones every shader declares (the type decides how proxies write them).
-int MaterialProxies::find(const QString &text, int *comp)
+int MaterialProxies::find(std::string_view text, int *comp)
 {
-    auto name = text.toLower();
+    auto name = LowerAscii(text);
     if (comp)
         *comp = -1;
-    if (const auto bracket = name.indexOf('['); bracket >= 0)
+    if (const auto bracket = name.find('['); bracket != std::string::npos)
     {
         if (comp)
-            *comp = name.mid(bracket + 1).toInt();
-        name.truncate(bracket);
+        {
+            *comp = 0; // not a number: component 0
+            std::from_chars(name.data() + bracket + 1, name.data() + name.size(), *comp);
+        }
+        name.resize(bracket);
     }
-    const auto key = name.toStdString();
     for (size_t i = 0; i < m_vars.size(); ++i)
-        if (m_vars[i].name == key)
+        if (m_vars[i].name == name)
             return int(i);
-    if (!name.startsWith('$'))
+    if (!name.starts_with('$'))
         return -1;
-    const int var = create(key);
+    const int var = create(name);
     auto &v = m_vars[var];
-    if (name.endsWith(QLatin1String("transform")))
+    if (name.ends_with("transform"))
         v.type = Var::Matrix;
-    else if (name.endsWith(QLatin1String("frame")))
+    else if (name.ends_with("frame"))
         v.type = Var::Scalar;
-    else if (name == QLatin1String("$alpha"))
+    else if (name == "$alpha")
         v.type = Var::Scalar, v.v = {1, 0, 0, 0};
-    else if (name == QLatin1String("$color") || name == QLatin1String("$color2") || name == QLatin1String("$envmaptint") ||
-             name == QLatin1String("$selfillumtint") || name == QLatin1String("$phongtint"))
+    else if (name == "$color" || name == "$color2" || name == "$envmaptint" || name == "$selfillumtint" || name == "$phongtint")
         v.type = Var::Vec, v.size = 3, v.v = {1, 1, 1, 0};
     else
     {
@@ -277,29 +330,29 @@ int MaterialProxies::find(const QString &text, int *comp)
     return var;
 }
 
-MaterialProxies::MaterialProxies(KeyValues &vmt, const std::function<int(const QString &)> &frameCount)
+MaterialProxies::MaterialProxies(KeyValues &vmt, const std::function<int(const std::string &)> &frameCount)
 {
     for (auto *kv = vmt.GetFirstValue(); kv; kv = kv->GetNextValue())
     {
-        const auto name = QString::fromUtf8(kv->GetName()).toLower();
-        if (!name.startsWith('$'))
+        const auto name = LowerAscii(kv->GetName());
+        if (!name.starts_with('$'))
             continue;
-        const auto text = QString::fromUtf8(kv->GetString()).trimmed();
-        const int var = create(name.toStdString());
+        const auto text = Trim(kv->GetString());
+        const int var = create(name);
         auto &v = m_vars[var];
-        bool number = false;
-        const float f = text.toFloat(&number);
+        float f = 0;
+        const bool number = ParseVmtFloat(text, f);
         if (ParseVec(text, v.v, v.size))
             v.type = Var::Vec;
         else if (ParseMatrix(text, v.m))
             v.type = Var::Matrix;
         else if (number)
             v.type = Var::Scalar, v.v = {f, 0, 0, 0};
-        else if (name.endsWith(QLatin1String("transform")) && text.isEmpty())
+        else if (name.ends_with("transform") && text.empty())
             v.type = Var::Matrix;
     }
-    const int frameVar = find(QStringLiteral("$frame"));
-    m_alphaVar = find(QStringLiteral("$alpha"));
+    const int frameVar = find("$frame");
+    m_alphaVar = find("$alpha");
     // A non-numeric "$frame"/"$alpha" is not a number: Source leaves the shader default.
     if (m_vars[frameVar].type != Var::Scalar)
         m_vars[frameVar].type = Var::Scalar, m_vars[frameVar].v = {};
@@ -311,7 +364,11 @@ MaterialProxies::MaterialProxies(KeyValues &vmt, const std::function<int(const Q
         for (auto *block = proxies->GetFirstTrueSubKey(); block; block = block->GetNextTrueSubKey())
             build(*block, frameCount);
     }
-    m_unsupported.removeDuplicates();
+    std::vector<std::string> unique;
+    for (auto &entry : m_unsupported)
+        if (std::ranges::find(unique, entry) == unique.end())
+            unique.push_back(std::move(entry));
+    m_unsupported = std::move(unique);
 }
 
 float MaterialProxies::number(const In &in) const
@@ -330,17 +387,16 @@ float MaterialProxies::scalarOf(int var) const
     return v.type == Var::Scalar || v.type == Var::Vec ? v.v.x() : 0;
 }
 
-QVector4D MaterialProxies::vecOf(int var, int size) const
+Vec4 MaterialProxies::vecOf(int var, int size) const
 {
     const auto &v = m_vars[var];
+    Vec4 out;
     if (v.type == Var::Vec)
     {
-        QVector4D out;
         for (int i = 0; i < size; ++i)
             out[i] = i < v.size ? v.v[i] : 0;
         return out;
     }
-    QVector4D out;
     for (int i = 0; i < size; ++i)
         out[i] = scalarOf(var);
     return out;
@@ -381,7 +437,7 @@ void MaterialProxies::setScalar(const Step &s, float value)
     r.v = {value, 0, 0, 0};
 }
 
-void MaterialProxies::setVec(const Step &s, QVector4D value, int size)
+void MaterialProxies::setVec(const Step &s, Vec4 value, int size)
 {
     auto &r = m_vars[s.res];
     r.written = true;
@@ -414,7 +470,7 @@ void MaterialProxies::run(const Step &s, float time)
         if (!kind.vec)
             return setScalar(s, apply(scalarOf(s.a), scalarOf(s.b)));
         const auto a = vecOf(s.a, kind.size), b = vecOf(s.b, kind.size);
-        QVector4D out;
+        Vec4 out;
         for (int i = 0; i < kind.size; ++i)
             out[i] = apply(a[i], b[i]);
         return setVec(s, out, kind.size);
@@ -508,7 +564,7 @@ void MaterialProxies::run(const Step &s, float time)
         auto &r = m_vars[s.res];
         r.written = true;
         if (r.type == Var::Matrix)
-            r.m = QMatrix4x4(scale, 0, 0, u, 0, scale, 0, v, 0, 0, 1, 0, 0, 0, 0, 1);
+            r.m = Mat4(scale, 0, 0, u, 0, scale, 0, v, 0, 0, 1, 0, 0, 0, 0, 1);
         else
             r.type = Var::Vec, r.size = 3, r.v = {u, v, 0, 0};
         return;
@@ -518,7 +574,7 @@ void MaterialProxies::run(const Step &s, float time)
         float center[2] = {.5f, .5f}, translation[2] = {};
         if (s.center >= 0)
             center[0] = vecOf(s.center, 2).x(), center[1] = vecOf(s.center, 2).y();
-        QMatrix4x4 m;
+        Mat4 m;
         if (s.translate >= 0)
             translation[0] = vecOf(s.translate, 2).x(), translation[1] = vecOf(s.translate, 2).y();
         m.translate(translation[0], translation[1]);
@@ -560,14 +616,14 @@ void MaterialProxies::update(double seconds)
 int MaterialProxies::intValue(const char *key) const
 {
     for (const auto &v : m_vars)
-        if (qstricmp(v.name.c_str(), key) == 0)
+        if (iequals(v.name, key))
             return v.type == Var::Scalar || v.type == Var::Vec ? ProxyInt(v.v.x()) : 0;
     return 0;
 }
 
 bool MaterialProxies::writes(const char *key) const
 {
-    return std::ranges::any_of(m_steps, [&](const Step &s) { return s.res >= 0 && qstricmp(m_vars[s.res].name.c_str(), key) == 0; });
+    return std::ranges::any_of(m_steps, [&](const Step &s) { return s.res >= 0 && iequals(m_vars[s.res].name, key); });
 }
 
 std::optional<float> MaterialProxies::alpha() const
@@ -576,24 +632,24 @@ std::optional<float> MaterialProxies::alpha() const
     return v.written ? std::optional(v.v.x()) : std::nullopt;
 }
 
-std::optional<QVector4D> MaterialProxies::value(const char *key) const
+std::optional<Vec4> MaterialProxies::value(const char *key) const
 {
     for (const auto &v : m_vars)
-        if (v.written && qstricmp(v.name.c_str(), key) == 0)
+        if (v.written && iequals(v.name, key))
         {
             if (v.type == Var::Scalar)
-                return QVector4D(v.v.x(), v.v.x(), v.v.x(), v.v.x());
+                return Vec4(v.v.x(), v.v.x(), v.v.x(), v.v.x());
             if (v.type == Var::Vec)
-                return QVector4D(v.v.x(), v.v.y(), v.size > 2 ? v.v.z() : 0, v.size > 3 ? v.v.w() : 1);
+                return Vec4(v.v.x(), v.v.y(), v.size > 2 ? v.v.z() : 0, v.size > 3 ? v.v.w() : 1);
             return std::nullopt;
         }
     return std::nullopt;
 }
 
-std::optional<QMatrix4x4> MaterialProxies::transform(const char *key) const
+std::optional<Mat4> MaterialProxies::transform(const char *key) const
 {
     for (const auto &v : m_vars)
-        if (v.written && v.type == Var::Matrix && qstricmp(v.name.c_str(), key) == 0)
+        if (v.written && v.type == Var::Matrix && iequals(v.name, key))
             return v.m;
     return std::nullopt;
 }

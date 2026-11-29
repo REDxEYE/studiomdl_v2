@@ -13,6 +13,8 @@
 #include <QWheelEvent>
 
 #include "studio_anim.h"
+#include "model_session.h"
+#include "qt_types.h"
 
 namespace
 {
@@ -24,24 +26,52 @@ QJsonObject Ok(QJsonObject result = {})
     return result;
 }
 
-QColor ColorOf(const QJsonValue &value, const QColor &fallback)
+RenderColor ColorOf(const QJsonValue &value, RenderColor fallback)
 {
     const auto rgb = value.toArray();
-    return rgb.size() == 3 ? QColor(rgb[0].toInt(), rgb[1].toInt(), rgb[2].toInt()) : fallback;
+    if (rgb.size() != 3)
+        return fallback;
+    const auto channel = [&](int i) { return std::uint8_t(std::clamp(rgb[i].toInt(), 0, 255)); };
+    return {channel(0), channel(1), channel(2)};
 }
 
-QVector3D VectorOf(const QJsonValue &value, const QVector3D &fallback)
+Vec3 VectorOf(const QJsonValue &value, Vec3 fallback)
 {
     const auto xyz = value.toArray();
-    return xyz.size() == 3 ? QVector3D(float(xyz[0].toDouble()), float(xyz[1].toDouble()), float(xyz[2].toDouble()))
+    return xyz.size() == 3 ? Vec3(float(xyz[0].toDouble()), float(xyz[1].toDouble()), float(xyz[2].toDouble()))
                            : fallback;
 }
 
-int IndexOf(const QStringList &names, const QJsonValue &value)
+QJsonArray Json(Vec3 v) { return {v.x(), v.y(), v.z()}; }
+QJsonObject Json(const ViewportInspection &frame)
+{
+    const auto &c = frame.camera;
+    QJsonObject camera{{"yaw", c.yaw}, {"pitch", c.pitch}, {"zoom", c.zoom}, {"fov", c.fov},
+                       {"pan", Json(c.pan)}, {"eye", Json(c.eye)}, {"target", Json(c.target)}};
+    QJsonArray attachments, eyes, controllers;
+    for (const auto &a : frame.attachments)
+        attachments.append(QJsonObject{{"name", ToQt(a.name)}, {"bone", ToQt(a.bone)}, {"origin", Json(a.origin)},
+                                       {"x", Json(a.x)}, {"y", Json(a.y)}, {"z", Json(a.z)}});
+    for (const auto &e : frame.eyes)
+        eyes.append(QJsonObject{{"bone", ToQt(e.bone)}, {"origin", Json(e.origin)}, {"forward", Json(e.forward)},
+                                {"radius", e.radius}, {"irisScale", e.irisScale}});
+    for (const auto &f : frame.flexControllers)
+        controllers.append(QJsonObject{{"name", ToQt(f.name)}, {"min", f.min}, {"max", f.max}, {"value", f.value}});
+    QJsonObject result{{"camera", camera}, {"attachments", attachments}, {"eyes", eyes}, {"flexControllers", controllers},
+                       {"maxEyeDeflection", frame.maxEyeDeflection}, {"bones", frame.bones},
+                       {"materials", QJsonArray::fromStringList(ToQt(frame.materials))}};
+    if (frame.eyeTarget)
+        result.insert("eyeTarget", Json(*frame.eyeTarget));
+    return result;
+}
+
+int IndexOf(const std::vector<std::string> &names, const QJsonValue &value)
 {
     if (value.isDouble())
-        return value.toInt(-1) < names.size() ? value.toInt(-1) : -1;
-    return int(names.indexOf(value.toString(), 0, Qt::CaseInsensitive));
+        return value.toInt(-1) < int(names.size()) ? value.toInt(-1) : -1;
+    const auto name = value.toString();
+    const auto match = std::ranges::find_if(names, [&](const auto &entry) { return ToQt(entry).compare(name, Qt::CaseInsensitive) == 0; });
+    return match == names.end() ? -1 : int(match - names.begin());
 }
 
 Qt::MouseButton Button(const QString &name)
@@ -72,10 +102,10 @@ Qt::KeyboardModifiers Modifiers(const QJsonValue &value)
 
 IpcViewer::IpcViewer(QString shaderDirectory) : m_shaderDirectory(std::move(shaderDirectory))
 {
-    m_settings.reportError = [this](const QString &error) { m_errors.append(error); };
-    m_settings.reportMaterial = [this](int index, const QString &error, const QStringList &) {
-        if (!error.isEmpty())
-            m_errors.append(QStringLiteral("material %1: %2").arg(index).arg(error));
+    m_settings.reportError = [this](std::string_view error) { m_errors.append(ToQt(error)); };
+    m_settings.reportMaterial = [this](int index, std::string_view error, const std::vector<std::string> &) {
+        if (!error.empty())
+            m_errors.append(QStringLiteral("material %1: %2").arg(index).arg(ToQt(error)));
     };
     QObject::connect(&m_server, &QLocalServer::newConnection, this, [this] {
         while (auto *socket = m_server.nextPendingConnection())
@@ -119,12 +149,11 @@ bool IpcViewer::Listen(const QString &socket, QString &error)
     return false;
 }
 
-ViewportControl &IpcViewer::Control() const
+ModelRenderer &IpcViewer::Control() const
 {
-    auto *control = dynamic_cast<ViewportControl *>(m_viewport.get());
-    if (!control)
+    if (!m_viewport)
         throw std::runtime_error("no model loaded");
-    return *control;
+    return m_viewport->renderer();
 }
 
 QJsonObject IpcViewer::Handle(const QJsonObject &request)
@@ -170,46 +199,24 @@ QJsonObject IpcViewer::Handle(const QJsonObject &request)
 
 QJsonObject IpcViewer::Load(const QString &path)
 {
-    // The same steps as MDLViewer::LoadModelFile and ControlPanel::OnLoadModel, without the panels
-    MdlMesh mesh = LoadMdlMesh(path);
-    try
-    {
-        m_settings.animation = std::make_shared<StudioAnimation>(path);
-    }
-    catch (const std::exception &)
-    {
-        m_settings.animation.reset();
-    }
+    auto mesh = LoadViewerModel(FromQt(path), m_settings);
     m_errors.clear();
     m_info = mesh.info;
     m_controllers = mesh.flex.controllers;
-    m_settings.bodygroups.assign(m_info.bodyParts.size(), 0);
-    m_settings.skin = 0;
-    m_settings.hitboxSets = mesh.hitboxSets;
-    m_settings.flexRaw.assign(m_controllers.size(), 0.f);
-    for (size_t i = 0; i < m_controllers.size(); ++i)
-    {
-        const auto &controller = m_controllers[i];
-        if (controller.min != controller.max)
-            m_settings.flexRaw[i] = std::clamp(-controller.min / (controller.max - controller.min), 0.f, 1.f);
-    }
-    ++m_settings.flexRevision;
-    m_settings.materialEdits.assign(mesh.textures.size(), {});
-    ++m_settings.materialRevision;
     QJsonArray sequences, controllers;
     for (const auto &name : m_info.sequences)
-        sequences.append(name);
+        sequences.append(ToQt(name));
     for (const auto &controller : m_controllers)
-        controllers.append(controller.name);
+        controllers.append(ToQt(controller.name));
     const int eyeballs = int(mesh.eyeballs.size());
 
     m_viewport = CreateSfmVcsViewport(m_shaderDirectory, path, std::move(mesh), false, m_settings);
     m_viewport->resize(m_size);
     m_viewport->show();
     return Ok({{"sequences", sequences}, {"flexControllers", controllers},
-               {"attachments", QJsonArray::fromStringList(m_info.attachments)},
-               {"bones", QJsonArray::fromStringList(m_info.bones)},
-               {"bodyParts", QJsonArray::fromStringList(m_info.bodyParts)}, {"eyeballs", eyeballs}});
+               {"attachments", QJsonArray::fromStringList(ToQt(m_info.attachments))},
+               {"bones", QJsonArray::fromStringList(ToQt(m_info.bones))},
+               {"bodyParts", QJsonArray::fromStringList(ToQt(m_info.bodyParts))}, {"eyeballs", eyeballs}});
 }
 
 QJsonObject IpcViewer::Settings(const QJsonObject &request)
@@ -245,25 +252,17 @@ QJsonObject IpcViewer::Settings(const QJsonObject &request)
 QJsonObject IpcViewer::Flex(const QJsonObject &request)
 {
     if (request.value("reset").toBool())
-        for (size_t i = 0; i < m_controllers.size(); ++i)
-        {
-            const auto &controller = m_controllers[i];
-            m_settings.flexRaw[i] = controller.min != controller.max
-                ? std::clamp(-controller.min / (controller.max - controller.min), 0.f, 1.f) : 0.f;
-        }
+        ResetViewerFlex(m_settings, m_controllers);
     const bool raw = request.value("raw").toBool();
     const auto values = request.value("values").toObject();
     for (auto it = values.begin(); it != values.end(); ++it)
     {
         const auto found = std::ranges::find_if(m_controllers, [&](const FlexController &controller) {
-            return controller.name.compare(it.key(), Qt::CaseInsensitive) == 0;
+            return ToQt(controller.name).compare(it.key(), Qt::CaseInsensitive) == 0;
         });
         if (found == m_controllers.end())
             return Fail(QStringLiteral("no flex controller '%1'").arg(it.key()));
-        float value = float(it.value().toDouble());
-        if (!raw && found->min != found->max)
-            value = (value - found->min) / (found->max - found->min);
-        m_settings.flexRaw[found - m_controllers.begin()] = std::clamp(value, 0.f, 1.f);
+        m_settings.flexRaw[found - m_controllers.begin()] = ViewerFlexRaw(*found, float(it.value().toDouble()), raw);
     }
     ++m_settings.flexRevision;
     m_viewport->update();
@@ -301,7 +300,7 @@ QJsonObject IpcViewer::Pose(const QJsonObject &request)
         return Fail(QStringLiteral("the model has no animation data"));
     QStringList names;
     for (int i = 0; i < animation->PoseParameterCount(); ++i)
-        names.append(animation->PoseParameterName(i));
+        names.append(ToQt(animation->PoseParameterName(i)));
     const auto values = request.value("values").toObject();
     QJsonObject applied;
     for (auto it = values.begin(); it != values.end(); ++it)
@@ -318,13 +317,13 @@ QJsonObject IpcViewer::Pose(const QJsonObject &request)
 QJsonObject IpcViewer::Camera(const QJsonObject &request)
 {
     auto &control = Control();
-    const auto camera = control.inspect().value("camera").toObject();
-    const auto degrees = [&](const char *key) {
-        return request.contains(key) ? float(qDegreesToRadians(request.value(key).toDouble()))
-                                     : float(camera.value(key).toDouble());
+    const auto camera = control.camera();
+    const auto radians = [&](const char *key, float fallback) {
+        return request.contains(key) ? degreesToRadians(float(request.value(key).toDouble())) : fallback;
     };
-    control.setCamera(degrees("yaw"), degrees("pitch"), float(request.value("zoom").toDouble(camera.value("zoom").toDouble())),
-                      VectorOf(request.value("pan"), VectorOf(camera.value("pan"), {})));
+    control.setCamera(radians("yaw", camera.yaw), radians("pitch", camera.pitch),
+                      float(request.value("zoom").toDouble(camera.zoom)), VectorOf(request.value("pan"), camera.pan));
+    m_viewport->update();
     return Ok();
 }
 
@@ -375,7 +374,7 @@ QJsonObject IpcViewer::Render(const QJsonObject &request)
 QJsonObject IpcViewer::State()
 {
     m_viewport->grabFramebuffer(); // the state of a frame drawn with the current settings
-    auto state = Control().inspect();
+    auto state = Json(Control().inspect());
     state.insert("errors", QJsonArray::fromStringList(m_errors));
     return Ok(state);
 }

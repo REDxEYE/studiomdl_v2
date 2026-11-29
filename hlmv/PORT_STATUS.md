@@ -1,5 +1,10 @@
 # Qt HLMV port status
 
+The Qt frontend lives in `qt6/`. `hlmv_render` contains the renderer, asset loading and viewer
+model/editing logic; it does not link Qt. The frontend supplies a current desktop OpenGL
+compatibility context, then binds its framebuffer and forwards paint, resize and input.
+The shader probe uses the same renderer through the Qt host.
+
 All control-panel tabs use native Qt layouts, with scrollbars when needed. Controls keep their
 original `IDC_*` IDs. **Stub** = laid out, accepts input, no effect. **Partial** = works for some
 cases. Upstream behaviour lives in `upstream/mdlviewer.cpp` (menus) and
@@ -12,7 +17,7 @@ An explicit shader directory still overrides the saved location for that launch.
 `hlmv <shaders> --ipc <socket> [model.mdl]` opens only the viewport and takes JSON-line commands on a local
 socket (load, render settings, flex controllers, sequences and pose parameters, camera, mouse and wheel input,
 framebuffer screenshots, and a state dump with attachment and eyeball frames); the protocol is described in
-`ipc_viewer.h`.
+`qt6/ipc_viewer.h`.
 
 Backend each item needs: **R** renderer (`render/viewport.cpp`), **A** animation/sequence
 playback, **M** model data (`render/mdl_mesh.cpp`), **P** physics (.phy), **S** sound, **C** compile.

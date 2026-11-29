@@ -9,6 +9,7 @@
 
 #include "ipc_viewer.h"
 #include "mdlviewer.h"
+#include "qt_viewport.h"
 
 namespace
 {

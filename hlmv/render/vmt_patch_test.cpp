@@ -1,49 +1,49 @@
 #include "material_system.h"
 #include "tier1/keyvalues.h"
+#include "tier1_v2/path_utils.hpp"
 
-#include <QDir>
-#include <QFile>
-#include <QTemporaryDir>
-
-#include <cstring>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <random>
 
 namespace
 {
+namespace fs = std::filesystem;
+
 void Check(bool ok, const char *message)
 {
     if (!ok)
         throw std::runtime_error(message);
 }
 
-std::string Read(const QString &text, const char *key, const char *block = nullptr)
+std::string Read(const std::string &text, const char *key, const char *block = nullptr)
 {
     KeyValues kv("material");
-    const auto utf8 = text.toUtf8();
-    Check(kv.LoadFromBuffer("test.vmt", utf8.constData()), "patched VMT does not parse");
+    Check(kv.LoadFromBuffer("test.vmt", text.c_str()), "patched VMT does not parse");
     auto *scope = block ? kv.FindKey(block) : &kv;
     Check(scope != nullptr, "block missing");
     return std::string(scope->GetString(key, "<absent>"));
 }
 
-void Write(const QString &path, const char *text)
-{
-    QFile file(path);
-    Check(file.open(QIODevice::WriteOnly) && file.write(text) == qint64(std::strlen(text)), "could not write fixture");
-}
+std::string Contents(const std::string &path) { return ReadAssetFile(path, 1024 * 1024); }
 
-QByteArray Contents(const QString &path)
+// A scratch directory removed with the test.
+struct TempDir
 {
-    QFile file(path);
-    Check(file.open(QIODevice::ReadOnly), "could not read fixture");
-    return file.readAll();
-}
+    fs::path path = fs::temp_directory_path() / ("hlmv_vmt_patch_test_" + std::to_string(std::random_device{}()));
+    TempDir() { fs::create_directories(path / "mod" / "materials"); }
+    ~TempDir()
+    {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
 }
 
 int main()
 {
-    const QString vmt = QStringLiteral(
+    const std::string vmt =
         "// keep me\r\n"
         "\"VertexLitGeneric\"\r\n"
         "{\r\n"
@@ -54,27 +54,23 @@ int main()
         "\t{\r\n"
         "\t\t\"$selfillum\" \"1\"\r\n"
         "\t}\r\n"
-        "}\r\n");
-    const auto out = PatchVmtText(vmt, {{QStringLiteral("$phong"), QStringLiteral("0")},
-                                        {QStringLiteral("$selfillum"), QStringLiteral("0")},
-                                        {QStringLiteral("$color2"), QStringLiteral("[1 0.5 0]")},
-                                        {QStringLiteral("$nocull"), std::nullopt}});
-    Check(out.startsWith(QStringLiteral("// keep me\r\n")) && out.contains(QStringLiteral("// base")), "comments lost");
+        "}\r\n";
+    const auto out = PatchVmtText(vmt, {{"$phong", "0"}, {"$selfillum", "0"}, {"$color2", "[1 0.5 0]"}, {"$nocull", std::nullopt}});
+    Check(out.starts_with("// keep me\r\n") && out.contains("// base"), "comments lost");
     Check(Read(out, "$phong") == "0" && Read(out, "$color2") == "[1 0.5 0]", "root edits not written");
     Check(Read(out, "$selfillum", ">=DX90") == "0", "fallback block value was not edited where it wins");
-    Check(Read(out, "$nocull") == "<absent>" && !out.contains(QStringLiteral("$nocull")), "removed line kept");
-    Check(!out.contains(QStringLiteral("\r\n\n")) && out.contains(QStringLiteral("\t\"$color2\" \"[1 0.5 0]\"\r\n}")),
+    Check(Read(out, "$nocull") == "<absent>" && !out.contains("$nocull"), "removed line kept");
+    Check(!out.contains("\r\n\n") && out.contains("\t\"$color2\" \"[1 0.5 0]\"\r\n}"),
           "new parameter not indented with the file's line endings");
 
-    const auto patch = PatchVmtText(QStringLiteral("patch\n{\n\tinclude \"materials/base.vmt\"\n}\n"),
-                                    {{QStringLiteral("$alpha"), QStringLiteral("0.5")}});
+    const auto patch = PatchVmtText("patch\n{\n\tinclude \"materials/base.vmt\"\n}\n", {{"$alpha", "0.5"}});
     Check(std::stof(Read(patch, "$alpha", "insert")) == 0.5f && Read(patch, "include") == "materials/base.vmt",
           "patch edit did not go into a new insert block");
 
     bool rejected = false;
     try
     {
-        PatchVmtText(vmt, {{QStringLiteral("$basetexture"), QStringLiteral("a\"b")}});
+        PatchVmtText(vmt, {{"$basetexture", "a\"b"}});
     }
     catch (const std::runtime_error &)
     {
@@ -83,24 +79,25 @@ int main()
     Check(rejected, "quote in value was written");
 
     // Sync: written through the material system's own reader, refused when the edit would not read back.
-    QTemporaryDir temp;
-    Check(temp.isValid() && QDir(temp.path()).mkpath(QStringLiteral("mod/materials")), "temp dir");
-    const auto mod = temp.filePath(QStringLiteral("mod"));
-    const auto model = mod + QStringLiteral("/models/test.mdl");
-    const auto plain = mod + QStringLiteral("/materials/plain.vmt");
-    Write(plain, "\"VertexLitGeneric\"\n{\n\t// tint\n\t\"$basetexture\" \"a\"\n}\n");
-    SaveMaterialEdits(model, plain, {{QStringLiteral("$alpha"), QStringLiteral("0.25")}, {QStringLiteral("$color2"), QStringLiteral("[1 0 0]")}});
+    const TempDir temp;
+    const auto mod = vstd::paths::to_utf8(temp.path / "mod");
+    const auto model = mod + "/models/test.mdl";
+    const auto plain = mod + "/materials/plain.vmt";
+    WriteAssetFile(plain, "\"VertexLitGeneric\"\n{\n\t// tint\n\t\"$basetexture\" \"a\"\n}\n");
+    SaveMaterialEdits(model, plain, {{"$alpha", "0.25"}, {"$color2", "[1 0 0]"}});
     Check(Contents(plain) == "\"VertexLitGeneric\"\n{\n\t// tint\n\t\"$basetexture\" \"a\"\n\t\"$alpha\" \"0.25\"\n\t\"$color2\" \"[1 0 0]\"\n}\n",
           "sync did not write the edit in place");
+    for (const auto &entry : fs::directory_iterator(temp.path / "mod" / "materials"))
+        Check(entry.path().filename().string().find(".tmp") == std::string::npos, "atomic write left its temporary file");
 
-    Write(mod + QStringLiteral("/materials/base.vmt"), "VertexLitGeneric\n{\n\t>=DX90\n\t{\n\t\t$alpha 1\n\t}\n}\n");
-    const auto patched = mod + QStringLiteral("/materials/patched.vmt");
-    const char *patchText = "patch\n{\n\tinclude materials/base.vmt\n}\n";
-    Write(patched, patchText);
+    WriteAssetFile(mod + "/materials/base.vmt", "VertexLitGeneric\n{\n\t>=DX90\n\t{\n\t\t$alpha 1\n\t}\n}\n");
+    const auto patched = mod + "/materials/patched.vmt";
+    const std::string patchText = "patch\n{\n\tinclude materials/base.vmt\n}\n";
+    WriteAssetFile(patched, patchText);
     rejected = false;
     try
     {
-        SaveMaterialEdits(model, patched, {{QStringLiteral("$alpha"), QStringLiteral("0.5")}});
+        SaveMaterialEdits(model, patched, {{"$alpha", "0.5"}});
     }
     catch (const std::runtime_error &)
     {

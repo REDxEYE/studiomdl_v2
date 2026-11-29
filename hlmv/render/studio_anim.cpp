@@ -1,12 +1,12 @@
 #include "studio_anim.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <new>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
-
-#include <QFileInfo>
 
 #include "game_filesystem.h"
 
@@ -16,6 +16,8 @@
 #include "tier1/keyvalues.h"
 #include "jigglebones.h"
 #include "tier1_v2/math_utils.hpp"
+#include "tier1_v2/path_utils.hpp"
+#include "tier1_v2/string_utils.hpp"
 
 namespace {
     struct AlignedDelete {
@@ -26,25 +28,34 @@ namespace {
     // with $includemodel, the merged virtual model.
     struct HostModel {
         std::unique_ptr<std::byte[], AlignedDelete> mdl;
-        QByteArray ani;
+        std::string ani;
         std::vector<unsigned short> autoplay;
         std::unique_ptr<virtualmodel_t> vmodel;
         JiggleStorage jiggles; // room after the file for jiggle rules the viewer adds
-        QString path;
+        std::string path;
         struct HostSet* set = nullptr;
         const studiohdr_t* hdr() const { return reinterpret_cast<const studiohdr_t*>(mdl.get()); }
     };
 
     // A viewer model and the include models FindModel pulled in for it.
     struct HostSet {
-        QString gameRoot; // folder that holds models/, for $includemodel paths
+        std::string gameRoot; // folder that holds models/, for $includemodel paths
         std::vector<std::unique_ptr<HostModel> > models;
     };
 
     std::unordered_map<const studiohdr_t*, HostModel*> g_hostModels;
 
+    std::string Str(const char* s) { return s ? s : ""; }
+
+    // Absolute, normalised, '/'-separated.
+    std::string AbsolutePath(const std::string_view path) {
+        auto out = vstd::paths::make_absolute_path(path);
+        vstd::paths::fix_slashes(out, '/');
+        return out;
+    }
+
     // Model files case-insensitively, like the SDK filesystem; an absent optional file reads as empty.
-    QByteArray ReadFile(const QString &path, bool required) {
+    std::string ReadFile(const std::string &path, bool required) {
         try {
             return ReadAssetFile(path, 512 * 1024 * 1024);
         }
@@ -55,45 +66,44 @@ namespace {
         }
     }
 
-    HostModel& LoadHostModel(HostSet &set, const QString &path) {
+    HostModel& LoadHostModel(HostSet &set, const std::string &path) {
         auto host = std::make_unique<HostModel>();
         const auto bytes = ReadFile(path, true);
-        if (bytes.size() < qsizetype(sizeof(studiohdr_t)))
-            throw std::runtime_error((path + QStringLiteral(": truncated MDL header")).toStdString());
+        if (bytes.size() < sizeof(studiohdr_t))
+            throw std::runtime_error(path + ": truncated MDL header");
         // Engine code reads the header and its tables in place, with SIMD loads on aligned data. The slack holds a
         // jiggle rule per bone, so the Jiggle tab can add rules without moving the model.
-        const int bones = std::clamp<int>(reinterpret_cast<const studiohdr_t*>(bytes.constData())->numbones, 0, MAXSTUDIOBONES);
+        const int bones = std::clamp<int>(reinterpret_cast<const studiohdr_t*>(bytes.data())->numbones, 0, MAXSTUDIOBONES);
         const size_t capacity = size_t(bytes.size()) + size_t(bones) * sizeof(mstudiojigglebone_t);
         host->mdl.reset(static_cast<std::byte*>(::operator new[](capacity, std::align_val_t(16))));
-        std::memcpy(host->mdl.get(), bytes.constData(), bytes.size());
+        std::memcpy(host->mdl.get(), bytes.data(), bytes.size());
         std::memset(host->mdl.get() + bytes.size(), 0, capacity - bytes.size());
         host->jiggles = {size_t(bytes.size()), capacity, {}};
         const auto* studio = host->hdr();
-        if (studio->id != IDSTUDIOHEADER || studio->version != STUDIO_VERSION || studio->length != bytes.size())
-            throw std::runtime_error((path + QStringLiteral(": expected an intact IDST MDL v49")).toStdString());
+        if (studio->id != IDSTUDIOHEADER || studio->version != STUDIO_VERSION || studio->length < 0 ||
+            size_t(studio->length) != bytes.size())
+            throw std::runtime_error(path + ": expected an intact IDST MDL v49");
         // .ani blocks: the engine resolves szanimblockname under the game folder; the model's own folder holds them too.
         if (studio->numanimblocks > 1)
-            host->ani = ReadFile(
-                QFileInfo(path).absolutePath() + QLatin1Char('/') + QFileInfo(path).completeBaseName() +
-                QStringLiteral(".ani"), false);
+            host->ani = ReadFile(std::string(vstd::paths::without_extension(AbsolutePath(path))) + ".ani", false);
         for (int i = 0; i < studio->numlocalseq; ++i)
             if (HasFlag(studio->pLocalSeqdesc(i)->flags, StudioSequenceFlags::Autoplay))
                 host->autoplay.push_back(static_cast<unsigned short>(i));
-        host->path = QFileInfo(path).absoluteFilePath();
+        host->path = AbsolutePath(path);
         host->set = &set;
         g_hostModels[studio] = host.get();
         set.models.push_back(std::move(host));
         return *set.models.back();
     }
 
-    void ToQt(const matrix3x4_t &m, QMatrix4x4 &out) {
-        out = QMatrix4x4(m[0][0], m[0][1], m[0][2], m[0][3],
-                         m[1][0], m[1][1], m[1][2], m[1][3],
-                         m[2][0], m[2][1], m[2][2], m[2][3],
-                         0, 0, 0, 1);
+    void ToMat4(const matrix3x4_t &m, Mat4 &out) {
+        out = Mat4(m[0][0], m[0][1], m[0][2], m[0][3],
+                   m[1][0], m[1][1], m[1][2], m[1][3],
+                   m[2][0], m[2][1], m[2][2], m[2][3],
+                   0, 0, 0, 1);
     }
 
-    matrix3x4_t FromQt(const QMatrix4x4 &m) {
+    matrix3x4_t FromMat4(const Mat4 &m) {
         return matrix3x4_t(m(0, 0), m(0, 1), m(0, 2), m(0, 3),
                            m(1, 0), m(1, 1), m(1, 2), m(1, 3),
                            m(2, 0), m(2, 1), m(2, 2), m(2, 3));
@@ -116,16 +126,16 @@ const studiohdr_t* studiohdr_t::FindModel(void** cache, char const* modelname) c
     if (host == g_hostModels.end())
         return nullptr;
     auto &set = *host->second->set;
-    const auto path = QFileInfo(set.gameRoot + QLatin1Char('/') + QString::fromUtf8(modelname)).absoluteFilePath();
+    const auto path = AbsolutePath(set.gameRoot + '/' + Str(modelname));
     for (const auto &model: set.models)
-        if (model->path.compare(path, Qt::CaseInsensitive) == 0)
+        if (vstd::iequals(model->path, path))
             return static_cast<const studiohdr_t*>(*cache = const_cast<studiohdr_t*>(model->hdr()));
     try {
         const auto* found = LoadHostModel(set, path).hdr();
         *cache = const_cast<studiohdr_t*>(found);
         return found;
     } catch (const std::exception &error) {
-        qWarning("Include model not loaded: %s", error.what());
+        std::fprintf(stderr, "Include model not loaded: %s\n", error.what());
         return nullptr;
     }
 }
@@ -221,10 +231,13 @@ struct alignas(16) StudioAnimation::Impl {
     }
 };
 
-StudioAnimation::StudioAnimation(const QString &mdlPath) : d(std::make_unique<Impl>()) {
-    const auto absolute = QFileInfo(mdlPath).absoluteFilePath();
-    const auto models = absolute.lastIndexOf(QStringLiteral("/models/"), -1, Qt::CaseInsensitive);
-    d->hosts.gameRoot = models >= 0 ? absolute.left(models) : QFileInfo(absolute).absolutePath();
+StudioAnimation::StudioAnimation(const std::string_view mdlPath) : d(std::make_unique<Impl>()) {
+    const auto absolute = AbsolutePath(mdlPath);
+    auto lowered = absolute;
+    vstd::make_lower_ascii(lowered); // same byte offsets as `absolute`
+    const auto models = lowered.rfind("/models/");
+    d->hosts.gameRoot = models != std::string::npos ? absolute.substr(0, models)
+                                                    : std::string(vstd::paths::parent(absolute));
     auto &host = LoadHostModel(d->hosts, absolute);
     const auto* studio = host.hdr();
     // mdlcache::GetVirtualModel: group 0 is the model itself, AppendModels pulls in every $includemodel.
@@ -246,15 +259,13 @@ StudioAnimation::~StudioAnimation() = default;
 int StudioAnimation::BoneCount() const { return d->hdr.numbones(); }
 int StudioAnimation::SequenceCount() const { return d->hdr.GetNumSeq(); }
 
-QString StudioAnimation::SequenceName(int sequence) const {
-    return sequence >= 0 && sequence < SequenceCount()
-               ? QString::fromUtf8(d->hdr.pSeqdesc(sequence).pszLabel())
-               : QString();
+std::string StudioAnimation::SequenceName(int sequence) const {
+    return sequence >= 0 && sequence < SequenceCount() ? Str(d->hdr.pSeqdesc(sequence).pszLabel()) : std::string();
 }
 
-QString StudioAnimation::ActivityName(const int64_t sequence) const {
+std::string StudioAnimation::ActivityName(const int64_t sequence) const {
     if (sequence >= 0 && sequence < SequenceCount())
-        return QString::fromUtf8(d->hdr.pSeqdesc(vstd::as_signed_checked<int>(sequence)).pszActivityName());
+        return Str(d->hdr.pSeqdesc(vstd::as_signed_checked<int>(sequence)).pszActivityName());
     return {};
 }
 
@@ -276,32 +287,30 @@ int StudioAnimation::FacePoserType(const int64_t sequence) const {
     if (keyValues->LoadFromBuffer("mdl", text))
         if (auto* facePoser = keyValues->FindKey("faceposer")) {
             const auto value = facePoser->GetString("type", "");
-            const auto type_ = QString::fromUtf8(value.data(), qsizetype(value.size()));
-            if (type_.compare(QLatin1String("posture"), Qt::CaseInsensitive) == 0)
+            if (vstd::iequals(value, "posture"))
                 type = 2;
-            else if (type_.compare(QLatin1String("gesture"), Qt::CaseInsensitive) == 0)
+            else if (vstd::iequals(value, "gesture"))
                 type = 1;
         }
     keyValues->deleteThis();
     return type;
 }
 
-QStringList StudioAnimation::ActivityModifiers(int sequence) const {
-    QStringList names;
+std::vector<std::string> StudioAnimation::ActivityModifiers(int sequence) const {
+    std::vector<std::string> names;
     if (sequence < 0 || sequence >= SequenceCount())
         return names;
     const auto &desc = d->hdr.pSeqdesc(sequence);
     for (int i = 0; i < desc.numactivitymodifiers; i++)
-        names.append(QString::fromUtf8(desc.pActivityModifier(i)->pszName()));
+        names.push_back(Str(desc.pActivityModifier(i)->pszName()));
     return names;
 }
 
 int StudioAnimation::PoseParameterCount() const { return d->hdr.GetNumPoseParameters(); }
 
-QString StudioAnimation::PoseParameterName(int parameter) const {
-    return parameter >= 0 && parameter < PoseParameterCount()
-               ? QString::fromUtf8(d->hdr.pPoseParameter(parameter).pszName())
-               : QString();
+std::string StudioAnimation::PoseParameterName(int parameter) const {
+    return parameter >= 0 && parameter < PoseParameterCount() ? Str(d->hdr.pPoseParameter(parameter).pszName())
+                                                              : std::string();
 }
 
 bool StudioAnimation::GetPoseParameterRange(int parameter, float* min, float* max) const {
@@ -470,7 +479,7 @@ float StudioAnimation::GetTransitionAmount() const {
 // upstream StudioModel::SetUpBones without the viewer-only parts: bones stay in model space, and physics
 // preview, merged models and head turn are not ported. Jiggle bones simulate in `modelToView` space, as upstream
 // does through g_viewtransform, so orbiting or panning the camera swings them like moving the model.
-void StudioAnimation::SetUpBones(std::vector<QMatrix4x4> &boneToModel, const QMatrix4x4 &modelToView) {
+void StudioAnimation::SetUpBones(std::vector<Mat4> &boneToModel, const Mat4 &modelToView) {
     CStudioHdr* pStudioHdr = &d->hdr;
     const mstudioseqdesc_t &seqdesc = pStudioHdr->pSeqdesc(d->sequence);
     // The viewer draws bones, attachments and hitboxes at any time, so every bone is set up.
@@ -563,7 +572,7 @@ void StudioAnimation::SetUpBones(std::vector<QMatrix4x4> &boneToModel, const QMa
                 ConcatTransforms(d->boneToWorld[pbones[i].parent], bonematrix, goalMX);
             if (d->realtime != d->jiggleTime) {
                 const auto* jiggleInfo = static_cast<const mstudiojigglebone_t*>(pbones[i].pProcedure());
-                const matrix3x4_t toView = FromQt(modelToView), toModel = FromQt(modelToView.inverted());
+                const matrix3x4_t toView = FromMat4(modelToView), toModel = FromMat4(modelToView.inverted());
                 matrix3x4a_t goalView, jiggledView, jiggled, goalInverse;
                 ConcatTransforms(toView, goalMX, goalView);
                 d->jiggle.BuildJiggleTransformations(i, d->realtime, jiggleInfo, goalView, jiggledView, false);
@@ -588,7 +597,7 @@ void StudioAnimation::SetUpBones(std::vector<QMatrix4x4> &boneToModel, const QMa
 
     boneToModel.resize(pStudioHdr->numbones());
     for (int i = 0; i < pStudioHdr->numbones(); i++)
-        ToQt(d->boneToWorld[i], boneToModel[i]);
+        ToMat4(d->boneToWorld[i], boneToModel[i]);
 }
 
 std::optional<JiggleParams> StudioAnimation::GetJiggle(int bone) const {

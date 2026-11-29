@@ -7,11 +7,9 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
-
-#include <QByteArray>
-#include <QString>
-#include <QStringList>
 
 // mstudiojigglebone_t field for field (angles in radians, as stored); defaults are studiomdl's for a new
 // is_flexible rule.
@@ -42,8 +40,8 @@ using JiggleEdits = std::map<int, std::optional<JiggleParams>>;
 enum class JiggleState { None, Jiggle, OtherProcedural };
 
 // Per bone of the MDL `mdl` (an intact IDST v49 file): its state and jiggle rule. Throws std::runtime_error otherwise.
-std::vector<JiggleState> ReadJiggleStates(const QByteArray &mdl);
-std::vector<std::optional<JiggleParams>> ReadJiggleBones(const QByteArray &mdl);
+std::vector<JiggleState> ReadJiggleStates(std::string_view mdl);
+std::vector<std::optional<JiggleParams>> ReadJiggleBones(std::string_view mdl);
 
 // Where new rules go in an MDL buffer: freed slots first, then from `end` up to `capacity` (byte offsets).
 struct JiggleStorage
@@ -60,13 +58,14 @@ bool ApplyJiggle(std::byte *mdl, JiggleStorage &storage, int bone, const std::op
 // studiomdl's MDL checksum (write.cpp): a rotating word sum, with the checksum field read as the running sum. It is
 // taken over the finished file, so it differs from compilers' values (they sum before filling in mesh ids and the
 // length); the engine only requires the .mdl, .vvd, .vtx and .phy values to match.
-int32_t MdlChecksum(const QByteArray &mdl);
+int32_t MdlChecksum(std::string_view mdl);
 
 // `mdl` with `edits` applied: removed rules' slots are zeroed and reused for new rules, the rest are appended, and
 // the length and checksum fields are recomputed. Throws std::runtime_error like ApplyJiggle.
-QByteArray RebuildMdlJiggles(QByteArray mdl, const JiggleEdits &edits);
+std::string RebuildMdlJiggles(std::string mdl, const JiggleEdits &edits);
 
-// Rebuilds `mdlPath` and writes the new checksum into its .vvd and .dx90.vtx (both must match the old checksum) and
-// into the other .vtx files and the .phy that match it; nothing is written when a step fails. Returns notes on
-// files written and stale ones skipped. Throws std::runtime_error.
-QStringList SaveMdlJiggles(const QString &mdlPath, const JiggleEdits &edits);
+// Rebuilds `mdlPath` (UTF-8) and writes the new checksum into its .vvd and .dx90.vtx (both must match the old checksum)
+// and into the other .vtx files and the .phy that match it. All files are written through WriteAssetFile (temporary file,
+// fsync, rename); when one fails, the ones already replaced are restored from their old bytes. Returns notes on files
+// written and stale ones skipped. Throws std::runtime_error.
+std::vector<std::string> SaveMdlJiggles(std::string_view mdlPath, const JiggleEdits &edits);

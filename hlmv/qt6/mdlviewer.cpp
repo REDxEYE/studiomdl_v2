@@ -2,6 +2,9 @@
 // handleEvent keeps the original cases, with features the port lacks left as no-ops.
 
 #include "mdlviewer.h"
+#include "model_session.h"
+#include "qt_types.h"
+#include "qt_viewport.h"
 
 #include <exception>
 #include <utility>
@@ -157,14 +160,14 @@ MDLViewer::MDLViewer(QString shaderDirectory, bool check)
 
     auto settings = Settings();
     m_recentFiles = settings.value(QStringLiteral("recentFiles")).toStringList();
-    m_settings.background = settings.value(QStringLiteral("bgColor"), QColor(64, 64, 64)).value<QColor>();
+    m_settings.background = FromQt(settings.value(QStringLiteral("bgColor"), ToQt(m_settings.background)).value<QColor>());
     m_groundColor = settings.value(QStringLiteral("gColor"), m_groundColor).value<QColor>();
-    m_settings.light = settings.value(QStringLiteral("lColor"), m_settings.light).value<QColor>();
-    m_settings.ambient = settings.value(QStringLiteral("aColor"), m_settings.ambient).value<QColor>();
+    m_settings.light = FromQt(settings.value(QStringLiteral("lColor"), ToQt(m_settings.light)).value<QColor>());
+    m_settings.ambient = FromQt(settings.value(QStringLiteral("aColor"), ToQt(m_settings.ambient)).value<QColor>());
     initRecentFiles();
 
     QPalette palette = d_MatSysWindow->palette();
-    palette.setColor(QPalette::Window, m_settings.background);
+    palette.setColor(QPalette::Window, ToQt(m_settings.background));
     d_MatSysWindow->setPalette(palette);
     auto *emptyViewport = new EmptyViewport(d_MatSysWindow);
     emptyViewport->setGeometry(d_MatSysWindow->rect());
@@ -173,8 +176,8 @@ MDLViewer::MDLViewer(QString shaderDirectory, bool check)
     const QRect bounds = settings.value(QStringLiteral("bounds"), QRect(20, 20, 640, 700)).toRect();
     setGeometry(bounds.x(), std::max(0, bounds.y()), std::max(640, bounds.width()), std::max(700, bounds.height()));
 
-    m_settings.reportError = [this](const QString &error) {
-        qWarning().noquote() << error;
+    m_settings.reportError = [this](std::string_view error) {
+        qWarning().noquote() << ToQt(error);
         if (m_check)
             QMetaObject::invokeMethod(qApp, [] { QCoreApplication::exit(1); }, Qt::QueuedConnection); // may run before exec()
     };
@@ -230,10 +233,10 @@ MDLViewer::~MDLViewer()
     auto settings = Settings();
     settings.setValue(QStringLiteral("recentFiles"), m_recentFiles);
     settings.setValue(QStringLiteral("bounds"), geometry());
-    settings.setValue(QStringLiteral("bgColor"), m_settings.background);
+    settings.setValue(QStringLiteral("bgColor"), ToQt(m_settings.background));
     settings.setValue(QStringLiteral("gColor"), m_groundColor);
-    settings.setValue(QStringLiteral("lColor"), m_settings.light);
-    settings.setValue(QStringLiteral("aColor"), m_settings.ambient);
+    settings.setValue(QStringLiteral("lColor"), ToQt(m_settings.light));
+    settings.setValue(QStringLiteral("aColor"), ToQt(m_settings.ambient));
 }
 
 void MDLViewer::initRecentFiles()
@@ -252,16 +255,9 @@ bool MDLViewer::LoadModelFile(const QString &path)
     auto previousAnimation = m_settings.animation;
     try
     {
-        auto mesh = LoadMdlMesh(path);
-        try
-        {
-            m_settings.animation = std::make_shared<StudioAnimation>(path);
-        }
-        catch (const std::exception &error)
-        {
-            m_settings.animation.reset();
-            qWarning("Sequences unavailable: %s", error.what());
-        }
+        auto mesh = LoadViewerModel(FromQt(path), m_settings, [](std::string_view error) {
+            qWarning().noquote() << "Sequences unavailable:" << ToQt(error);
+        });
         d_cpl->OnLoadModel(mesh, path);
         auto next = CreateSfmVcsViewport(m_shaderDirectory, path, std::move(mesh), m_check, m_settings);
         auto *previousViewport = d_MatSysWindow->findChild<QOpenGLWidget *>(Qt::FindDirectChildrenOnly);
@@ -324,11 +320,10 @@ void MDLViewer::Refresh()
         LoadModelFile(m_modelFile);
 }
 
-void MDLViewer::chooseColor(QColor &color)
+QColor MDLViewer::chooseColor(const QColor &color)
 {
     const QColor chosen = QColorDialog::getColor(color, this);
-    if (chosen.isValid())
-        color = chosen;
+    return chosen.isValid() ? chosen : color;
 }
 
 int MDLViewer::handleEvent(mxEvent *event)
@@ -388,25 +383,25 @@ int MDLViewer::handleEvent(mxEvent *event)
 
     case IDC_OPTIONS_COLORBACKGROUND:
     {
-        chooseColor(m_settings.background);
+        m_settings.background = FromQt(chooseColor(ToQt(m_settings.background)));
         QPalette palette = d_MatSysWindow->palette();
-        palette.setColor(QPalette::Window, m_settings.background);
+        palette.setColor(QPalette::Window, ToQt(m_settings.background));
         d_MatSysWindow->setPalette(palette);
         redraw();
         break;
     }
 
     case IDC_OPTIONS_COLORGROUND:
-        chooseColor(m_groundColor); // no ground plane yet; kept for the session and settings
+        m_groundColor = chooseColor(m_groundColor); // no ground plane yet; kept for the session and settings
         break;
 
     case IDC_OPTIONS_COLORLIGHT:
-        chooseColor(m_settings.light);
+        m_settings.light = FromQt(chooseColor(ToQt(m_settings.light)));
         redraw();
         break;
 
     case IDC_OPTIONS_COLORAMBIENT:
-        chooseColor(m_settings.ambient);
+        m_settings.ambient = FromQt(chooseColor(ToQt(m_settings.ambient)));
         redraw();
         break;
 

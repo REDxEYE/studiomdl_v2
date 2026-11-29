@@ -15,7 +15,6 @@
 #include <QColorDialog>
 #include <QGridLayout>
 #include <QHBoxLayout>
-#include <QRegularExpression>
 #include <QOpenGLWidget>
 #include <QRandomGenerator>
 #include <QPixmap>
@@ -23,7 +22,9 @@
 #include <QScrollArea>
 #include <QVBoxLayout>
 
-#include "mdl_mesh.h"
+#include "qt_types.h"
+#include "model_session.h"
+#include "tier1_v2/string_utils.hpp"
 #include "viewport.h"
 #include "../include/tier1_v2/math_utils.hpp"
 
@@ -55,92 +56,36 @@ namespace {
         plist->select(0);
     }
 
-    bool PopulateBoneList(mxChoice* pChoice, const QStringList &bones, bool bAlwaysAddNone = false) {
+    bool PopulateBoneList(mxChoice* pChoice, const std::vector<std::string> &bones, bool bAlwaysAddNone = false) {
         pChoice->removeAll();
         if (bAlwaysAddNone)
             pChoice->add("(None)");
         for (const auto &bone: bones)
-            pChoice->add(bone.toUtf8().constData());
-        if (bones.isEmpty() && !bAlwaysAddNone)
+            pChoice->add(bone.c_str());
+        if (bones.empty() && !bAlwaysAddNone)
             pChoice->add("(None)");
         pChoice->select(0);
-        return !bones.isEmpty();
+        return !bones.empty();
     }
 
-    void Fill(mxListBox* list, const QStringList &items, const char* empty) {
+    void Fill(mxListBox* list, const std::vector<std::string> &items, const char* empty) {
         list->removeAll();
-        if (items.isEmpty())
+        if (items.empty())
             list->add(empty);
         for (const auto &item: items)
-            list->add(item.toUtf8().constData());
+            list->add(item.c_str());
     }
 
-    // VMT number lists: "[x y z]" or "{r g b}" (0..255 stays as written).
-    QList<float> ParseNumbers(QString value) {
-        value = value.trimmed();
-        if (value.startsWith('[') || value.startsWith('{'))
-            value = value.mid(1);
-        if (value.endsWith(']') || value.endsWith('}'))
-            value.chop(1);
-        QList<float> numbers;
-        for (const auto &part: value.split(' ', Qt::SkipEmptyParts)) {
-            bool ok = false;
-            if (const float number = part.toFloat(&ok); ok)
-                numbers.append(number);
-        }
-        return numbers;
-    }
-
-    QString FormatNumber(float value) { return QString::number(value, 'g', 5); }
-
-    QColor ParseColor(const QString &value) {
-        const auto numbers = ParseNumbers(value);
-        if (numbers.size() < 3)
-            return Qt::white;
-        const float scale = value.trimmed().startsWith('{') ? 1.f / 255.f : 1.f;
-        const auto channel = [&](int i) { return std::clamp(numbers[i] * scale, 0.f, 1.f); };
-        return QColor::fromRgbF(channel(0), channel(1), channel(2));
-    }
-
-    QString FormatColor(const QColor &color) {
-        return QStringLiteral("[%1 %2 %3]").arg(FormatNumber(color.redF()), FormatNumber(color.greenF()),
-                                                FormatNumber(color.blueF()));
-    }
-
-    // "$...transform" text: "center .5 .5 scale 1 1 rotate 0 translate 0 0", any order, missing parts at defaults.
-    struct UvTransform {
-        float center[2] = {.5f, .5f}, scale[2] = {1, 1}, rotate = 0, translate[2] = {0, 0};
-    };
-
-    UvTransform ParseTransform(const QString &value) {
-        UvTransform t;
-        const auto words = value.split(' ', Qt::SkipEmptyParts);
-        for (qsizetype i = 0; i < words.size(); ++i) {
-            const auto word = words[i].toLower();
-            float *target = word == QLatin1String("center") ? t.center : word == QLatin1String("scale") ? t.scale
-                          : word == QLatin1String("translate") ? t.translate : word == QLatin1String("rotate") ? &t.rotate
-                          : nullptr;
-            for (int c = 0; target && c < (target == &t.rotate ? 1 : 2) && i + 1 < words.size(); ++c) {
-                bool ok = false;
-                const float number = words[i + 1].toFloat(&ok);
-                if (!ok)
-                    break;
-                target[c] = number;
-                ++i;
-            }
-        }
-        return t;
-    }
-
-    QString FormatTransform(const UvTransform &t) {
-        return QStringLiteral("center %1 %2 scale %3 %4 rotate %5 translate %6 %7")
-            .arg(FormatNumber(t.center[0]), FormatNumber(t.center[1]), FormatNumber(t.scale[0]), FormatNumber(t.scale[1]),
-                 FormatNumber(t.rotate), FormatNumber(t.translate[0]), FormatNumber(t.translate[1]));
+    QPixmap Swatch(const std::string &value) {
+        QPixmap swatch(14, 14);
+        swatch.fill(ToQt(ParseVmtColor(value)));
+        return swatch;
     }
 } // namespace
 
 ControlPanel::ControlPanel(mxWindow* parent, ViewportSettings &settings)
-    : mxWindow(parent, 0, 0, 0, 0, "Control Panel", mxWindow::Normal), m_settings(settings) {
+    : mxWindow(parent, 0, 0, 0, 0, "Control Panel", mxWindow::Normal),
+      m_materialEditor(settings.materialEdits, settings.materialRevision), m_settings(settings) {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     auto *frame = new QHBoxLayout;
@@ -857,7 +802,7 @@ void ControlPanel::SetupMatVarWindow(mxTab* pTab) {
         cMaterialParamType->add(type);
         cMaterialNewParamType->add(type);
     }
-    cMaterialNewParamType->select(int(ParamType::Scalar));
+    cMaterialNewParamType->select(int(MaterialParamType::Scalar));
     mxToolTip::add(cMaterialParamType, "How the selected parameter is edited; the VMT stores the text either way");
     cbMaterialParamBool = new mxCheckBox(wMatVars, 0, 0, 0, 0, "Enabled", IDC_MATVARBOOL);
     leMaterialParamText = new mxLineEdit2(wMatVars, 0, 0, 0, 0, "", IDC_MATVAREDIT);
@@ -924,32 +869,26 @@ void ControlPanel::SetupMatVarWindow(mxTab* pTab) {
         QObject::connect(spin, &QDoubleSpinBox::valueChanged, this, [this] {
             const auto key = SelectedParam();
             const int material = SelectedMaterial();
-            if (key.isEmpty() || material < 0)
+            if (key.empty() || material < 0)
                 return;
-            const bool bytes = MaterialParamValue(material, key).value_or(QString()).trimmed().startsWith('{');
-            QStringList parts;
-            for (int i = 0; i < (MaterialParamType(key) == ParamType::Vec2 ? 2 : 3); ++i)
-                parts.append(FormatNumber(float(sbMaterialParamComponents[i]->value())));
-            const auto value = QString(bytes ? QChar('{') : QChar('[')) + parts.join(' ') + (bytes ? QChar('}') : QChar(']'));
+            const bool bytes = IsVmtByteVector(m_materialEditor.Value(material, key).value_or(std::string()));
+            std::vector<float> parts;
+            for (int i = 0; i < (m_materialEditor.Type(material, key) == MaterialParamType::Vec2 ? 2 : 3); ++i)
+                parts.push_back(float(sbMaterialParamComponents[i]->value()));
+            const auto value = FormatVmtVector(parts, bytes);
             SetMaterialParam(TargetMaterials(), key, value);
             // Not ShowMaterialParamEditor: resetting the spin boxes would fight the typing.
-            leMaterialParamText->setText(value.toUtf8().constData());
-            QPixmap swatch(14, 14);
-            swatch.fill(ParseColor(value));
-            bMaterialParamColor->setIcon(swatch);
+            leMaterialParamText->setText(value.c_str());
+            bMaterialParamColor->setIcon(Swatch(value));
         });
     }
     components->addWidget(bMaterialParamColor);
     lMaterialStatus = new mxLabel(wMatVars, 0, 0, 0, 0, "");
     lMaterialStatus->setWordWrap(true);
     lMaterialStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_settings.reportMaterial = [this](int index, const QString &error, const QStringList &ignored) {
-        if (index < 0 || size_t(index) >= m_materials.size())
-            return;
-        m_materials[index].buildError = error;
-        if (error.isEmpty())
-            m_materials[index].ignored = ignored;
-        if (index == SelectedMaterial())
+    m_settings.reportMaterial = [this](int index, std::string_view error, const std::vector<std::string> &ignored) {
+        m_materialEditor.ReportBuild(index, error, ignored);
+        if (index >= 0 && index == SelectedMaterial())
             UpdateMaterialParamRows();
     };
 
@@ -1113,54 +1052,26 @@ void ControlPanel::SetupCompileWindow(mxTab* pTab) {
 }
 
 void ControlPanel::BuildEventQCString() {
-    std::string qc = "{ event AE_CL_PLAYSOUND ";
-    qc += leEventSoundFrame->getLabel();
-    qc += " \"";
-    qc += lbEventSoundName->getItemText(lbEventSoundName->getSelectedIndex());
-    qc += "\" }";
-    leEventQCString->setText(qc.c_str());
+    leEventQCString->setText(BuildEventSoundQC(leEventSoundFrame->getLabel(),
+                                               lbEventSoundName->getItemText(lbEventSoundName->getSelectedIndex())).c_str());
 }
 
 void ControlPanel::BuildIKRuleQCString() {
-    std::string qc = "ikrule ";
-    qc += cIKChain->getLabel();
-    qc += " ";
-    const std::string type = cIKType->getLabel();
-    qc += type;
-
-    if (type == "touch") {
-        qc += " \"";
-        if (cIKTouch->getSelectedIndex() > 0)
-            qc += cIKTouch->getLabel();
-        qc += "\"";
-    }
-    else if (type == "attachment") {
-        qc += " \"";
-        qc += leIKAttachment->getLabel();
-        qc += "\"";
-    }
-
-    if (cbIKRangeToggle->isChecked()) {
-        qc += " range ";
-        for (auto* edit: {leIKRangeStart, leIKRangePeak, leIKRangeTail}) {
-            qc += edit->getLabel();
-            qc += " ";
-        }
-        qc += leIKRangeEnd->getLabel();
-    }
-
-    if (cbIKContactToggle->isChecked()) {
-        qc += " contact ";
-        qc += leIKContactFrame->getLabel();
-    }
-
-    const int nUsing = cIKUsing->getSelectedIndex();
-    if (nUsing == 1) // source
-        qc += " usesource";
-    else if (nUsing == 2) // sequence
-        qc += " usesequence";
-
-    leIKQCString->setText(qc.c_str());
+    IkRuleQC rule;
+    rule.chain = cIKChain->getLabel();
+    rule.type = cIKType->getLabel();
+    if (cIKTouch->getSelectedIndex() > 0)
+        rule.touchBone = cIKTouch->getLabel();
+    rule.attachment = leIKAttachment->getLabel();
+    rule.range = cbIKRangeToggle->isChecked();
+    rule.rangeStart = leIKRangeStart->getLabel();
+    rule.rangePeak = leIKRangePeak->getLabel();
+    rule.rangeTail = leIKRangeTail->getLabel();
+    rule.rangeEnd = leIKRangeEnd->getLabel();
+    rule.contact = cbIKContactToggle->isChecked();
+    rule.contactFrame = leIKContactFrame->getLabel();
+    rule.usingTransform = cIKUsing->getSelectedIndex();
+    leIKQCString->setText(BuildIkRuleQC(rule).c_str());
 }
 
 void ControlPanel::UpdateIKRuleWindow() {
@@ -1191,20 +1102,14 @@ void ControlPanel::toggle(int id) {
 
 void ControlPanel::OnLoadModel(const MdlMesh &mesh, const QString &path) {
     const auto &info = mesh.info;
-    char str[512];
-    std::snprintf(str, sizeof(str),
-                  "Total bones: %d\nHW Bones: %d\nBatches: %d\nBone Controllers: %d\nHit Boxes: %d in %d sets\nSequences: %d\n",
-                  int(info.bones.size()), int(info.bones.size()), int(mesh.batches.size()), info.boneControllers,
-                  info.hitboxes, info.hitboxSets, int(info.sequences.size()));
-    lModelInfo1->setLabel("%s", str);
+    lModelInfo1->setLabel("%s", FormatModelInfo(mesh).c_str());
     m_info = info;
     m_materialCount = int(mesh.textures.size());
-    m_settings.bodygroups.assign(info.bodyParts.size(), 0);
     UpdateBodyInfo();
 
     cBodypart->removeAll();
     for (const auto &part: info.bodyParts)
-        cBodypart->add(part.toUtf8().constData());
+        cBodypart->add(part.c_str());
     cBodypart->select(0);
     SetBodypart(0);
     cSkin->removeAll();
@@ -1217,19 +1122,11 @@ void ControlPanel::OnLoadModel(const MdlMesh &mesh, const QString &path) {
 
     cMaterials->removeAll();
     for (const auto &material: mesh.textures)
-        cMaterials->add(material.toUtf8().constData());
+        cMaterials->add(material.c_str());
     cMaterials->select(0);
     Fill(cMessageList, mesh.textures, "None");
     Fill(cMaterialList, mesh.textures, "None");
-    m_modelPath = path;
-    m_materialSearchPaths = mesh.materialPaths;
-    m_materials.assign(mesh.textures.size(), {});
-    for (size_t i = 0; i < m_materials.size(); ++i)
-        m_materials[i].name = mesh.textures[int(i)];
-    m_settings.materialEdits.assign(mesh.textures.size(), {});
-    ++m_settings.materialRevision;
-    m_paramTypes.clear();
-    ReadMaterialSources();
+    m_materialEditor.Load(FromQt(path), mesh.textures, mesh.materialPaths);
     cMaterialList->select(0);
     FillMaterialParams();
 
@@ -1238,27 +1135,19 @@ void ControlPanel::OnLoadModel(const MdlMesh &mesh, const QString &path) {
     updateSpeedScale();
 
     PopulateBoneList(cIKTouch, info.bones);
-    m_settings.skin = 0;
-    m_settings.hitboxSets = mesh.hitboxSets;
     m_pBoneWindow->OnLoadModel(mesh);
     m_pAttachmentsWindow->OnLoadModel(info);
-    m_pJiggleWindow->OnLoadModel(path, info.bones);
+    m_pJiggleWindow->OnLoadModel(FromQt(path), info.bones);
     UpdateIKRuleWindow();
 
     m_flexControllers = mesh.flex.controllers;
-    const int controllerCount = int(m_flexControllers.size());
     m_flexPage = 0;
-    m_settings.flexRaw.assign(m_flexControllers.size(), 0.f);
-    for (int i = 0; i < controllerCount; i++)
-        SetFlexController(i, 0.0f);
+    // LoadViewerModel already reset flexRaw
     UpdateFlexPage();
 }
 
 void ControlPanel::SetFlexController(const size_t index, float value) const {
-    const auto &controller = m_flexControllers[index];
-    if (controller.min != controller.max)
-        value = (value - controller.min) / (controller.max - controller.min);
-    m_settings.flexRaw[index] = std::clamp(value, 0.0f, 1.0f);
+    m_settings.flexRaw[index] = ViewerFlexRaw(m_flexControllers[index], value);
     ++m_settings.flexRevision;
 }
 
@@ -1266,11 +1155,6 @@ StudioAnimation* ControlPanel::anim() const {
     return m_settings.animation.get();
 }
 
-// upstream ComposeSequenceDisplayName
-QString ControlPanel::ComposeSequenceDisplayName(const int64_t sequence) const {
-    const auto name = m_showActivities ? anim()->ActivityName(sequence) : anim()->SequenceName(sequence);
-    return m_showSequenceIndices ? QStringLiteral("[%1] %2").arg(sequence).arg(name) : name;
-}
 
 int64_t ControlPanel::GetSequenceForSelection(const int64_t slot, const int64_t selection) const {
     const auto &table = m_selectionToSequence[slot];
@@ -1288,51 +1172,21 @@ void ControlPanel::initSequenceChoices(int onlySlot) {
         for (auto* choice: cSequence) {
             choice->removeAll();
             for (const auto &sequence: m_info.sequences)
-                choice->add(sequence.toUtf8().constData());
+                choice->add(sequence.c_str());
             choice->select(0);
         }
         return;
     }
-    const int count = anim()->SequenceCount();
-    // upstream CreateSortedSequenceList: other sequences, then gestures, then postures, each by name
-    std::vector<int> order(count);
-    std::vector<std::pair<int, QString> > keys(count);
-    for (int j = 0; j < count; j++) {
-        order[j] = j;
-        keys[j] = {anim()->FacePoserType(j), ComposeSequenceDisplayName(j)};
-    }
-    if (m_sortSequences)
-        std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
-            if (keys[a].first != keys[b].first)
-                return keys[a].first < keys[b].first;
-            return keys[a].second.compare(keys[b].second, Qt::CaseInsensitive) < 0;
-        });
-
+    const SequenceList list(*anim(), m_sequenceOptions);
     for (int i = 0; i < MAX_SEQUENCES; i++) {
         if (onlySlot >= 0 && i != onlySlot)
             continue;
-        auto &toSequence = m_selectionToSequence[i];
-        auto &toSelection = m_sequenceToSelection[i];
-        toSequence.clear();
-        toSelection.assign(count, 0);
-        const auto filter = leSequenceFilter[i]->text();
+        const auto choices = list.Filter(FromQt(leSequenceFilter[i]->text()));
+        m_selectionToSequence[i] = choices.selectionToSequence;
+        m_sequenceToSelection[i] = choices.sequenceToSelection;
         cSequence[i]->removeAll();
-        for (const int sequence: order) {
-            const auto &name = keys[sequence].second;
-            const bool filteredOut = !filter.isEmpty() && !name.contains(filter, Qt::CaseInsensitive);
-            const bool hidden = anim()->IsHidden(sequence);
-            if (!filteredOut && (m_showHidden || !hidden)) {
-                cSequence[i]->add(name.toUtf8().constData());
-                toSelection[sequence] = int(toSequence.size());
-                toSequence.push_back(sequence);
-            }
-            else
-                toSelection[sequence] = toSequence.empty() ? 0 : int(toSequence.size()) - 1; // previous valid selection
-        }
-        if (toSequence.empty() && count > 0) {
-            cSequence[i]->add(ComposeSequenceDisplayName(0).toUtf8().constData());
-            toSequence.push_back(0);
-        }
+        for (const auto &name: choices.names)
+            cSequence[i]->add(name.c_str());
         cSequence[i]->select(0);
         if (onlySlot == -1)
             slSequence[i]->setValue(0);
@@ -1352,10 +1206,10 @@ void ControlPanel::initSequenceChoices(int onlySlot) {
             if (used) {
                 cPoseParameter[i]->removeAll();
                 for (int j = 0; j < anim()->PoseParameterCount(); j++)
-                    cPoseParameter[i]->add(anim()->PoseParameterName(j).toUtf8().constData());
+                    cPoseParameter[i]->add(anim()->PoseParameterName(j).c_str());
                 cPoseParameter[i]->select(i);
                 slPoseParameter[i]->setRange(min, max, 1000);
-                mxToolTip::add(slPoseParameter[i], anim()->PoseParameterName(i).toUtf8().constData());
+                mxToolTip::add(slPoseParameter[i], anim()->PoseParameterName(i).c_str());
                 lePoseParameter[i]->setLabel("%.1f", 0.0);
             }
             for (QWidget* widget: std::initializer_list<QWidget*>{
@@ -1416,10 +1270,10 @@ void ControlPanel::setOverlaySequence(int num, int sequence, float weight) {
 
 void ControlPanel::showActivityModifiers(int sequence) {
     const auto modifiers = anim()->ActivityModifiers(sequence);
-    cActivityModifiers->setEnabled(!modifiers.isEmpty());
+    cActivityModifiers->setEnabled(!modifiers.empty());
     cActivityModifiers->removeAll();
     for (const auto &modifier: modifiers)
-        cActivityModifiers->add(modifier.toUtf8().constData());
+        cActivityModifiers->add(modifier.c_str());
     cActivityModifiers->select(0);
 }
 
@@ -1496,12 +1350,12 @@ void ControlPanel::OnAnimationTick() {
 
 void ControlPanel::setSequenceListOption(int id, bool on) {
     bool &option = id == IDC_VIEW_ACTIVITIES
-                       ? m_showActivities
+                       ? m_sequenceOptions.showActivities
                        : id == IDC_VIEW_HIDDEN
-                             ? m_showHidden
+                             ? m_sequenceOptions.showHidden
                              : id == IDC_VIEW_SEQUENCE_INDICES
-                                   ? m_showSequenceIndices
-                                   : m_sortSequences;
+                                   ? m_sequenceOptions.showIndices
+                                   : m_sequenceOptions.sort;
     option = on;
     if (!anim())
         return;
@@ -1516,26 +1370,12 @@ void ControlPanel::SetBodypart(int part) {
     if (part < 0 || size_t(part) >= m_info.bodyModels.size())
         return;
     for (const auto &model: m_info.bodyModels[part])
-        cSubmodel->add(model.isEmpty() ? "blank" : model.toUtf8().constData());
+        cSubmodel->add(model.empty() ? "blank" : model.c_str());
     cSubmodel->select(m_settings.bodygroups[part]);
 }
 
 void ControlPanel::UpdateBodyInfo() {
-    // StudioModel::SetBodygroup's body index: each part's submodel times the product of earlier parts' counts.
-    int64_t body = 0, base = 1;
-    for (size_t i = 0; i < m_info.bodyModels.size() && i < m_settings.bodygroups.size(); ++i) {
-        body += m_settings.bodygroups[i] * base;
-        base *= m_info.bodyModels[i].size();
-    }
-    const auto extent = m_info.hullMax - m_info.hullMin;
-    char str[512];
-    std::snprintf(str, sizeof(str),
-                  "Materials: %d\nSkin Families: %d\nBodyparts: %lld\nAttachments: %lld\nBody index: %ld\n",
-                  //"Hull extent (X): %.2f\nHull extent (Y): %.2f\nHull extent (Z): %.2f\n",
-                  m_materialCount, m_info.skinFamilies, m_info.bodyParts.size(), m_info.attachments.size(), body
-                  //std::abs(extent.x()), std::abs(extent.y()), std::abs(extent.z())
-    );
-    lModelInfo2->setLabel("%s", str);
+    lModelInfo2->setLabel("%s", FormatBodyInfo(m_info, m_materialCount, m_settings.bodygroups).c_str());
 }
 
 int32_t ControlPanel::FlexIndex(const int32_t slot) const {
@@ -1549,7 +1389,7 @@ void ControlPanel::UpdateFlexPage() {
     m_flexPage = std::clamp(m_flexPage, 0, pages - 1);
     for (int32_t i = 0; i < NUM_FLEX_SLIDERS; i++) {
         const int32_t index = FlexIndex(i);
-        const auto name = index >= 0 ? m_flexControllers[index].name : QString();
+        const auto name = index >= 0 ? ToQt(m_flexControllers[index].name) : QString();
         lFlex[i]->setText(name);
         lFlex[i]->setToolTip(name);
         slFlexScale[i]->setEnabled(index >= 0);
@@ -1573,200 +1413,118 @@ void ControlPanel::OnUnloadModel() {
     lModelInfo2->setLabel("");
     m_info = {};
     m_settings.bodygroups.clear();
-    m_materials.clear();
-    m_settings.materialEdits.clear();
-    ++m_settings.materialRevision;
+    m_materialEditor.Unload();
     FillMaterialParams();
 }
 
 int ControlPanel::SelectedMaterial() const {
     const int row = cMaterialList->getSelectedIndex();
-    return row >= 0 && size_t(row) < m_materials.size() ? row : -1;
+    return row >= 0 && row < m_materialEditor.Count() ? row : -1;
 }
 
 std::vector<int> ControlPanel::TargetMaterials() const {
-    std::vector<int> targets;
-    for (int i = 0; i < int(m_materials.size()); ++i)
-        if (!m_materials[i].source.vmt.isEmpty() && (cbMaterialParamMultiEdit->isChecked() || i == SelectedMaterial()))
-            targets.push_back(i);
-    return targets;
+    return m_materialEditor.Targets(SelectedMaterial(), cbMaterialParamMultiEdit->isChecked());
 }
 
-QString ControlPanel::SelectedParam() const {
+std::string ControlPanel::SelectedParam() const {
     const int row = cMaterialParamList->getSelectedIndex();
-    return row >= 0 && row < m_paramKeys.size() ? m_paramKeys[row] : QString();
+    return row >= 0 && size_t(row) < m_paramKeys.size() ? m_paramKeys[row] : std::string();
 }
 
-std::optional<QString> ControlPanel::MaterialParamValue(int material, const QString &key) const {
-    const auto &edits = m_settings.materialEdits[material];
-    if (const auto it = edits.find(key); it != edits.end())
-        return it->second;
-    for (const auto &[name, value]: m_materials[material].source.params)
-        if (name.compare(key, Qt::CaseInsensitive) == 0)
-            return value;
-    return std::nullopt;
-}
-
-ControlPanel::ParamType ControlPanel::MaterialParamType(const QString &key) const {
-    if (const auto it = m_paramTypes.find(key); it != m_paramTypes.end())
-        return it->second;
-    const int material = SelectedMaterial();
-    const auto value = material >= 0 ? MaterialParamValue(material, key).value_or(QString()).trimmed() : QString();
-    if (key.endsWith(QLatin1String("transform")))
-        return ParamType::Transform;
-    if (value.startsWith('[') || value.startsWith('{')) {
-        const auto count = ParseNumbers(value).size();
-        if (count == 2)
-            return ParamType::Vec2;
-        if (count >= 3)
-            return key.contains(QLatin1String("color")) || key.contains(QLatin1String("tint")) ? ParamType::Color : ParamType::Vec3;
-        return ParamType::Text;
-    }
-    bool number = false;
-    value.toFloat(&number);
-    if (!number)
-        return ParamType::Text;
-    return value == QLatin1String("0") || value == QLatin1String("1") ? ParamType::Bool : ParamType::Scalar;
-}
-
-void ControlPanel::SetMaterialParam(const std::vector<int> &materials, const QString &key, const std::optional<QString> &value) {
-    for (const int i: materials) {
-        if (size_t(i) >= m_settings.materialEdits.size())
-            continue;
-        auto &edits = m_settings.materialEdits[i];
-        edits.erase(key); // MaterialParamValue now reads the VMT's value
-        if (MaterialParamValue(i, key) != value)
-            edits[key] = value;
-    }
-    ++m_settings.materialRevision;
+void ControlPanel::SetMaterialParam(const std::vector<int> &materials, const std::string &key,
+                                    const std::optional<std::string> &value) {
+    m_materialEditor.SetParam(materials, key, value);
     redraw();
     UpdateMaterialParamRows();
 }
 
-void ControlPanel::ReadMaterialSources() {
-    for (size_t i = 0; i < m_materials.size(); ++i) {
-        auto &entry = m_materials[i];
-        try {
-            entry.source = ReadMaterialSource(m_modelPath, entry.name, m_materialSearchPaths);
-            entry.sourceError.clear();
-        }
-        catch (const std::exception &error) {
-            entry.source = {};
-            entry.sourceError = QString::fromUtf8(error.what());
-        }
-    }
-}
-
-void ControlPanel::FillMaterialParams(const QString &select) {
+void ControlPanel::FillMaterialParams(const std::string &select) {
     m_paramKeys.clear();
-    if (const int material = SelectedMaterial(); material >= 0) {
-        for (const auto &[name, value]: m_materials[material].source.params)
-            m_paramKeys.append(name.toLower());
-        for (const auto &[key, value]: m_settings.materialEdits[material])
-            if (!m_paramKeys.contains(key))
-                m_paramKeys.append(key);
-        m_paramKeys.removeIf([&](const QString &key) { return !MaterialParamValue(material, key); });
-    }
+    if (const int material = SelectedMaterial(); material >= 0)
+        m_paramKeys = m_materialEditor.Keys(material);
     cMaterialParamList->removeAll();
-    for (qsizetype i = 0; i < m_paramKeys.size(); ++i)
+    for (size_t i = 0; i < m_paramKeys.size(); ++i)
         cMaterialParamList->add("");
-    if (m_paramKeys.isEmpty())
+    if (m_paramKeys.empty())
         cMaterialParamList->add("None");
     UpdateMaterialParamRows();
-    cMaterialParamList->select(int(m_paramKeys.indexOf(select)));
+    const auto selected = std::ranges::find(m_paramKeys, select);
+    cMaterialParamList->select(selected == m_paramKeys.end() ? -1 : int(selected - m_paramKeys.begin()));
     ShowMaterialParamEditor();
 }
 
 void ControlPanel::UpdateMaterialParamRows() {
     // Materials list: * unsaved edits, ! failed to read or build.
-    size_t unsaved = 0;
-    for (size_t i = 0; i < m_materials.size() && int(i) < cMaterialList->count(); ++i) {
-        const auto &entry = m_materials[i];
-        unsaved += m_settings.materialEdits[i].size();
-        const auto marker = QString(m_settings.materialEdits[i].empty() ? QString() : QStringLiteral("* ")) +
-                            (entry.sourceError.isEmpty() && entry.buildError.isEmpty() ? QString() : QStringLiteral("! "));
-        cMaterialList->setItemText(int(i), (marker + entry.name).toUtf8().constData());
-    }
+    for (int i = 0; i < m_materialEditor.Count() && i < cMaterialList->count(); ++i)
+        cMaterialList->setItemText(i, m_materialEditor.MaterialRowText(i).c_str());
+    const size_t unsaved = m_materialEditor.UnsavedCount();
     bMaterialSync->setEnabled(unsaved);
     bMaterialSync->setLabel(unsaved ? "Sync to disk (%d)" : "Sync to disk", int(unsaved));
     const auto targets = TargetMaterials();
-    bMaterialRevert->setEnabled(std::ranges::any_of(targets, [&](int i) { return !m_settings.materialEdits[i].empty(); }));
+    bMaterialRevert->setEnabled(std::ranges::any_of(targets, [&](int i) { return !m_materialEditor.Edits(i).empty(); }));
 
     const int material = SelectedMaterial();
-    bMaterialParamCopyToClipboard->setEnabled(material >= 0 && !m_materials[material].source.vmt.isEmpty());
+    bMaterialParamCopyToClipboard->setEnabled(material >= 0 && !m_materialEditor.Entries()[material].source.vmt.empty());
     if (material < 0) {
         lMaterialStatus->setLabel("");
         return;
     }
-    const auto &entry = m_materials[material];
-    const auto &edits = m_settings.materialEdits[material];
-    const auto filter = leMaterialParamFilter->text().trimmed();
-    for (qsizetype row = 0; row < m_paramKeys.size(); ++row) {
-        const auto &key = m_paramKeys[row];
-        QString name = key;
-        for (const auto &param: entry.source.params)
-            if (param.first.compare(key, Qt::CaseInsensitive) == 0)
-                name = param.first;
-        const auto value = MaterialParamValue(material, key).value_or(QString());
-        auto text = (edits.contains(key) ? QStringLiteral("* ") : QString()) + name + QStringLiteral("  =  ") + value;
-        if (entry.ignored.contains(key))
-            text += QStringLiteral("   (ignored by shader)");
-        cMaterialParamList->setItemText(int(row), text.toUtf8().constData());
-        cMaterialParamList->item(int(row))->setHidden(!filter.isEmpty() && !name.contains(filter, Qt::CaseInsensitive) &&
-                                                      !value.contains(filter, Qt::CaseInsensitive));
+    const auto &entry = m_materialEditor.Entries()[material];
+    const auto filter = FromQt(leMaterialParamFilter->text());
+    for (size_t row = 0; row < m_paramKeys.size(); ++row) {
+        cMaterialParamList->setItemText(int(row), m_materialEditor.ParamRowText(material, m_paramKeys[row]).c_str());
+        cMaterialParamList->item(int(row))->setHidden(!m_materialEditor.ParamRowMatches(material, m_paramKeys[row], filter));
     }
     const auto error = [](const QString &text) { return QStringLiteral("<span style=\"color:#e05252\">%1</span>").arg(text.toHtmlEscaped()); };
-    QString status = !entry.sourceError.isEmpty() ? error(entry.sourceError)
-                     : QStringLiteral("<b>%1</b><br>%2").arg(entry.source.shader.toHtmlEscaped(), entry.source.vmt.toHtmlEscaped());
-    if (!entry.buildError.isEmpty())
-        status += QStringLiteral("<br>") + error(QStringLiteral("Not applied: ") + entry.buildError);
-    if (!edits.empty())
-        status += QStringLiteral("<br>%1 unsaved change(s) in this material").arg(edits.size());
+    QString status = !entry.sourceError.empty() ? error(ToQt(entry.sourceError))
+                     : QStringLiteral("<b>%1</b><br>%2").arg(ToQt(entry.source.shader).toHtmlEscaped(), ToQt(entry.source.vmt).toHtmlEscaped());
+    if (!entry.buildError.empty())
+        status += QStringLiteral("<br>") + error(QStringLiteral("Not applied: ") + ToQt(entry.buildError));
+    if (const auto edits = m_materialEditor.Edits(material).size())
+        status += QStringLiteral("<br>%1 unsaved change(s) in this material").arg(edits);
     lMaterialStatus->setText(status);
 }
 
 void ControlPanel::ShowMaterialParamEditor() {
     const int material = SelectedMaterial();
     const auto key = SelectedParam();
-    const bool any = material >= 0 && !key.isEmpty();
-    const auto type = any ? MaterialParamType(key) : ParamType::Text;
-    const auto value = any ? MaterialParamValue(material, key).value_or(QString()) : QString();
+    const bool any = material >= 0 && !key.empty();
+    const auto type = any ? m_materialEditor.Type(material, key) : MaterialParamType::Text;
+    const auto value = any ? m_materialEditor.Value(material, key).value_or(std::string()) : std::string();
     for (QWidget *row: std::initializer_list<QWidget *>{lMaterialParamType, leMaterialParamText})
         m_materialParamForm->setRowVisible(row, any);
     cMaterialParamType->select(int(type));
-    if (leMaterialParamText->text() != value) // keeps the cursor while typing
-        leMaterialParamText->setText(value.toUtf8().constData());
-    m_materialParamForm->setRowVisible(cbMaterialParamBool, any && type == ParamType::Bool);
-    cbMaterialParamBool->setChecked(value.toFloat() != 0);
-    const bool vector = any && (type == ParamType::Vec2 || type == ParamType::Vec3 || type == ParamType::Color);
+    if (FromQt(leMaterialParamText->text()) != value) // keeps the cursor while typing
+        leMaterialParamText->setText(value.c_str());
+    m_materialParamForm->setRowVisible(cbMaterialParamBool, any && type == MaterialParamType::Bool);
+    cbMaterialParamBool->setChecked(ParseVmtFloat(value).value_or(0) != 0);
+    const bool vector = any && (type == MaterialParamType::Vec2 || type == MaterialParamType::Vec3 || type == MaterialParamType::Color);
     m_materialParamForm->setRowVisible(wMaterialParamComponents, vector);
     if (vector) {
-        const auto numbers = ParseNumbers(value);
-        const bool bytes = value.trimmed().startsWith('{');
+        const auto numbers = ParseVmtNumbers(value);
+        const bool bytes = IsVmtByteVector(value);
         for (int i = 0; i < 3; ++i) {
             const QSignalBlocker quiet(sbMaterialParamComponents[i]);
-            sbMaterialParamComponents[i]->setVisible(i < (type == ParamType::Vec2 ? 2 : 3));
+            sbMaterialParamComponents[i]->setVisible(i < (type == MaterialParamType::Vec2 ? 2 : 3));
             sbMaterialParamComponents[i]->setSingleStep(bytes ? 1 : 0.05);
-            sbMaterialParamComponents[i]->setValue(i < numbers.size() ? numbers[i] : 0);
+            sbMaterialParamComponents[i]->setValue(size_t(i) < numbers.size() ? numbers[i] : 0);
         }
-        bMaterialParamColor->setVisible(type == ParamType::Color);
-        QPixmap swatch(14, 14);
-        swatch.fill(ParseColor(value));
-        bMaterialParamColor->setIcon(swatch);
+        bMaterialParamColor->setVisible(type == MaterialParamType::Color);
+        bMaterialParamColor->setIcon(Swatch(value));
     }
-    m_materialParamForm->setRowVisible(slMaterialParamFloat, any && type == ParamType::Scalar);
-    if (type == ParamType::Scalar) {
-        const float number = value.toFloat();
+    m_materialParamForm->setRowVisible(slMaterialParamFloat, any && type == MaterialParamType::Scalar);
+    if (type == MaterialParamType::Scalar) {
+        const float number = ParseVmtFloat(value).value_or(0);
         slMaterialParamFloat->setRange(std::min(0.f, 2 * number), std::max(1.f, 2 * number), 1000);
         slMaterialParamFloat->setValue(number);
     }
-    const bool transform = any && type == ParamType::Transform;
+    const bool transform = any && type == MaterialParamType::Transform;
     for (QWidget *slider: std::initializer_list<QWidget *>{slMaterialParamMatrixSliderRotation, slMaterialParamMatrixSliderScaleX,
                                                            slMaterialParamMatrixSliderScaleY, slMaterialParamMatrixSliderTranslateX,
                                                            slMaterialParamMatrixSliderTranslateY})
         m_materialParamForm->setRowVisible(slider, transform);
     if (transform) {
-        const auto t = ParseTransform(value);
+        const auto t = ParseUvTransform(value);
         slMaterialParamMatrixSliderRotation->setValue(t.rotate);
         slMaterialParamMatrixSliderScaleX->setValue(t.scale[0]);
         slMaterialParamMatrixSliderScaleY->setValue(t.scale[1]);
@@ -1776,26 +1534,15 @@ void ControlPanel::ShowMaterialParamEditor() {
 }
 
 void ControlPanel::SyncMaterials() {
-    QStringList failures;
-    for (size_t i = 0; i < m_materials.size(); ++i) {
-        auto &edits = m_settings.materialEdits[i];
-        if (edits.empty())
-            continue;
-        try {
-            SaveMaterialEdits(m_modelPath, m_materials[i].source.vmt, edits);
-            edits.clear();
-        }
-        catch (const std::exception &error) {
-            failures.append(QString::fromUtf8(error.what()));
-        }
-    }
-    ReadMaterialSources(); // also refreshes other materials sharing a written VMT
-    ++m_settings.materialRevision;
+    const auto failures = m_materialEditor.Sync();
     redraw();
     FillMaterialParams(SelectedParam());
-    if (!failures.isEmpty())
-        mxMessageBox(this, ("Some edits were not written:\n" + failures.join('\n')).toUtf8().constData(), "Sync materials",
-                     MX_MBERROR | MX_MBOK);
+    if (!failures.empty()) {
+        std::string text = "Some edits were not written:";
+        for (const auto &failure: failures)
+            text += "\n" + failure;
+        mxMessageBox(this, text.c_str(), "Sync materials", MX_MBERROR | MX_MBOK);
+    }
 }
 
 int ControlPanel::handleEvent(mxEvent* event) {
@@ -1812,63 +1559,62 @@ int ControlPanel::handleEvent(mxEvent* event) {
             break;
 
         case IDC_MATVARTYPE:
-            if (const auto key = SelectedParam(); !key.isEmpty()) {
-                m_paramTypes[key] = ParamType(cMaterialParamType->getSelectedIndex());
+            if (const auto key = SelectedParam(); !key.empty()) {
+                m_materialEditor.SetType(key, MaterialParamType(cMaterialParamType->getSelectedIndex()));
                 ShowMaterialParamEditor();
             }
             break;
 
         case IDC_MATVAREDIT:
-            if (const auto key = SelectedParam(); !key.isEmpty()) {
-                SetMaterialParam(TargetMaterials(), key, leMaterialParamText->text().isNull() ? QStringLiteral("") : leMaterialParamText->text());
+            if (const auto key = SelectedParam(); !key.empty()) {
+                SetMaterialParam(TargetMaterials(), key, FromQt(leMaterialParamText->text()));
                 ShowMaterialParamEditor(); // sliders, check box and components follow the typed text
             }
             break;
 
         case IDC_MATVARBOOL:
-            if (const auto key = SelectedParam(); !key.isEmpty()) {
-                SetMaterialParam(TargetMaterials(), key, cbMaterialParamBool->isChecked() ? QStringLiteral("1") : QStringLiteral("0"));
+            if (const auto key = SelectedParam(); !key.empty()) {
+                SetMaterialParam(TargetMaterials(), key, std::string(cbMaterialParamBool->isChecked() ? "1" : "0"));
                 leMaterialParamText->setText(cbMaterialParamBool->isChecked() ? "1" : "0");
             }
             break;
 
         case IDC_MATVARSLIDERFLOAT:
-            if (const auto key = SelectedParam(); !key.isEmpty()) {
-                const auto value = FormatNumber(slMaterialParamFloat->getValue());
+            if (const auto key = SelectedParam(); !key.empty()) {
+                const auto value = FormatVmtNumber(slMaterialParamFloat->getValue());
                 SetMaterialParam(TargetMaterials(), key, value);
-                leMaterialParamText->setText(value.toUtf8().constData());
+                leMaterialParamText->setText(value.c_str());
             }
             break;
 
         case IDC_MATVARSLIDERMATRIX:
-            if (const auto key = SelectedParam(); !key.isEmpty() && SelectedMaterial() >= 0) {
-                auto t = ParseTransform(MaterialParamValue(SelectedMaterial(), key).value_or(QString()));
+            if (const auto key = SelectedParam(); !key.empty() && SelectedMaterial() >= 0) {
+                auto t = ParseUvTransform(m_materialEditor.Value(SelectedMaterial(), key).value_or(std::string()));
                 t.rotate = slMaterialParamMatrixSliderRotation->getValue();
                 t.scale[0] = slMaterialParamMatrixSliderScaleX->getValue();
                 t.scale[1] = slMaterialParamMatrixSliderScaleY->getValue();
                 t.translate[0] = slMaterialParamMatrixSliderTranslateX->getValue();
                 t.translate[1] = slMaterialParamMatrixSliderTranslateY->getValue();
-                const auto value = FormatTransform(t);
+                const auto value = FormatUvTransform(t);
                 SetMaterialParam(TargetMaterials(), key, value);
-                leMaterialParamText->setText(value.toUtf8().constData());
+                leMaterialParamText->setText(value.c_str());
             }
             break;
 
         case IDC_MATVARCOLORPICKER:
-            if (const auto key = SelectedParam(); !key.isEmpty() && SelectedMaterial() >= 0) {
+            if (const auto key = SelectedParam(); !key.empty() && SelectedMaterial() >= 0) {
                 // Live preview while picking; Cancel restores the edits as they were.
                 const auto targets = TargetMaterials();
-                auto *dialog = new QColorDialog(ParseColor(MaterialParamValue(SelectedMaterial(), key).value_or(QString())), this);
+                auto *dialog = new QColorDialog(
+                    ToQt(ParseVmtColor(m_materialEditor.Value(SelectedMaterial(), key).value_or(std::string()))), this);
                 dialog->setAttribute(Qt::WA_DeleteOnClose);
                 QObject::connect(dialog, &QColorDialog::currentColorChanged, this, [this, targets, key](const QColor &color) {
-                    SetMaterialParam(targets, key, FormatColor(color));
+                    SetMaterialParam(targets, key, FormatVmtColor(FromQt(color)));
                     ShowMaterialParamEditor();
                 });
-                QObject::connect(dialog, &QDialog::rejected, this, [this, saved = m_settings.materialEdits] {
-                    if (saved.size() != m_settings.materialEdits.size())
-                        return; // another model was loaded meanwhile
-                    m_settings.materialEdits = saved;
-                    ++m_settings.materialRevision;
+                QObject::connect(dialog, &QDialog::rejected, this, [this, saved = m_materialEditor.Snapshot()] {
+                    if (!m_materialEditor.Restore(saved))
+                        return;
                     redraw();
                     FillMaterialParams(SelectedParam());
                 });
@@ -1877,36 +1623,33 @@ int ControlPanel::handleEvent(mxEvent* event) {
             break;
 
         case IDC_MATVARADD: {
-            const auto name = leMaterialParamName->text().trimmed();
-            static const QRegularExpression valid(QStringLiteral(R"(^[$%][^\s"{}]+$)"));
-            if (!valid.match(name).hasMatch()) {
+            const auto name = FromQt(leMaterialParamName->text().trimmed());
+            if (!IsValidMaterialParamName(name)) {
                 lMaterialStatus->setText(QStringLiteral("Parameter names start with $ (or %) and have no spaces, quotes or braces."));
                 break;
             }
-            const auto key = name.toLower();
-            const auto type = ParamType(cMaterialNewParamType->getSelectedIndex());
-            static const char *defaults[] = {"", "0", "1", "[0 0]", "[0 0 0]", "[1 1 1]", "center .5 .5 scale 1 1 rotate 0 translate 0 0"};
-            m_paramTypes[key] = type;
+            auto key = name;
+            vstd::make_lower_ascii(key);
+            const auto type = MaterialParamType(cMaterialNewParamType->getSelectedIndex());
+            m_materialEditor.SetType(key, type);
             std::vector<int> missing;
             for (const int i: TargetMaterials())
-                if (!MaterialParamValue(i, key))
+                if (!m_materialEditor.Value(i, key))
                     missing.push_back(i);
-            SetMaterialParam(missing, key, QString::fromLatin1(defaults[int(type)]));
+            SetMaterialParam(missing, key, std::string(DefaultMaterialParamValue(type)));
             FillMaterialParams(key);
             break;
         }
 
         case IDC_MATVARREMOVE:
-            if (const auto key = SelectedParam(); !key.isEmpty()) {
+            if (const auto key = SelectedParam(); !key.empty()) {
                 SetMaterialParam(TargetMaterials(), key, std::nullopt);
                 FillMaterialParams();
             }
             break;
 
         case IDC_MATVARREVERT:
-            for (const int i: TargetMaterials())
-                m_settings.materialEdits[i].clear();
-            ++m_settings.materialRevision;
+            m_materialEditor.Revert(TargetMaterials());
             redraw();
             FillMaterialParams(SelectedParam());
             break;
@@ -1916,11 +1659,9 @@ int ControlPanel::handleEvent(mxEvent* event) {
             break;
 
         case IDC_MATVARCOPYTOCLIPBOARD:
-            if (const int material = SelectedMaterial(); material >= 0 && !m_materials[material].source.vmt.isEmpty()) {
-                const auto &vmt = m_materials[material].source.vmt;
+            if (const int material = SelectedMaterial(); material >= 0 && !m_materialEditor.Entries()[material].source.vmt.empty()) {
                 try {
-                    QGuiApplication::clipboard()->setText(
-                        PatchVmtText(QString::fromUtf8(ReadAssetFile(vmt, 1024 * 1024)), m_settings.materialEdits[material]));
+                    QGuiApplication::clipboard()->setText(ToQt(m_materialEditor.PatchedVmt(material)));
                 }
                 catch (const std::exception &error) {
                     lMaterialStatus->setText(QString::fromUtf8(error.what()));
@@ -2375,13 +2116,13 @@ void CBoneControlWindow::OnLoadModel(const MdlMesh &mesh) {
     m_surfaceProps = mesh.info.surfaceProps;
     m_parents = mesh.boneParents;
     // shortcut: lists "default" plus the model's own surface props; read surfaceproperties*.txt when vphysics is ported.
-    QStringList props{QStringLiteral("default")};
+    std::vector<std::string> props{"default"};
     for (const auto &prop: m_surfaceProps)
-        if (!props.contains(prop, Qt::CaseInsensitive))
-            props.append(prop);
+        if (std::ranges::none_of(props, [&](const std::string &known) { return vstd::iequals(known, prop); }))
+            props.push_back(prop);
     m_cSurfaceProp->removeAll();
     for (const auto &prop: props)
-        m_cSurfaceProp->add(prop.toUtf8().constData());
+        m_cSurfaceProp->add(prop.c_str());
 
     m_cAutoHitbox->setChecked(mesh.info.autoHitboxes);
     OnAutogenerateHitboxes(mesh.info.autoHitboxes);
@@ -2393,7 +2134,7 @@ void CBoneControlWindow::OnLoadModel(const MdlMesh &mesh) {
 void CBoneControlWindow::ComputeHitboxSetList(int select) {
     m_cHitboxSet->removeAll();
     for (const auto &set: m_settings.hitboxSets)
-        m_cHitboxSet->add(set.name.toUtf8().constData());
+        m_cHitboxSet->add(set.name.c_str());
     m_cHitboxSet->select(select);
     m_settings.hitboxSet = select;
 }
@@ -2414,10 +2155,11 @@ void CBoneControlWindow::ComputeHitboxList() {
 }
 
 void CBoneControlWindow::OnBoneSelected(int bone) {
-    if (bone < 0 || bone >= m_bones.size())
+    if (bone < 0 || size_t(bone) >= m_bones.size())
         return;
     m_bone = bone;
-    const int prop = m_cSurfaceProp->findText(m_surfaceProps.value(bone), Qt::MatchFixedString);
+    const int prop = m_cSurfaceProp->findText(
+        ToQt(size_t(bone) < m_surfaceProps.size() ? m_surfaceProps[bone] : std::string()), Qt::MatchFixedString);
     m_cSurfaceProp->select(std::max(prop, 0));
     ComputeHitboxList();
 }
@@ -2428,7 +2170,7 @@ void CBoneControlWindow::OnHitboxSelected(int index) {
     m_hitbox = boxes && index >= 0 && size_t(index) < m_boneHitboxes.size() ? m_boneHitboxes[index] : -1;
     if (m_hitbox >= 0) {
         m_eHitboxGroup->setLabel("%d", (*boxes)[m_hitbox].group);
-        m_eHitboxName->setText((*boxes)[m_hitbox].name.toUtf8().constData());
+        m_eHitboxName->setText((*boxes)[m_hitbox].name.c_str());
     }
     else {
         m_eHitboxGroup->setText("");
@@ -2458,40 +2200,11 @@ void CBoneControlWindow::UpdateHighlights() {
     m_panel->redraw();
 }
 
-// upstream SerializeQC: surface props (only where they differ from the parent) and, unless autogenerated, every hitbox set.
-QString CBoneControlWindow::SerializeQC() const {
-    QString qc = QStringLiteral("// .qc block generated by HLMV begins.\n\n");
-    qc += QStringLiteral("$surfaceprop \"%1\"\n").arg(m_surfaceProps.value(0));
-    for (qsizetype i = 1; i < m_surfaceProps.size(); ++i)
-        if (const int parent = m_parents[i]; parent < 0 || m_surfaceProps[i].compare(
-                                                 m_surfaceProps[parent], Qt::CaseInsensitive))
-            qc += QStringLiteral("$jointsurfaceprop \"%1\"\t \"%2\"\n").arg(m_bones[i], m_surfaceProps[i]);
-    if (!m_cAutoHitbox->isChecked()) {
-        qc += QLatin1Char('\n');
-        for (const auto &set: m_settings.hitboxSets) {
-            qc += QStringLiteral("\n$hboxset \"%1\"\n\n").arg(set.name);
-            for (const auto &box: set.boxes) {
-                char numbers[256];
-                std::snprintf(numbers, sizeof(numbers),
-                              "  %7.2f %7.2f %7.2f  %7.2f %7.2f %7.2f  %7.2f %7.2f %7.2f %7.2f",
-                              box.min.x(), box.min.y(), box.min.z(), box.max.x(), box.max.y(), box.max.z(),
-                              box.angles.x(), box.angles.y(), box.angles.z(), box.radius);
-                qc += QStringLiteral("$hbox %1 \"%2\"\t").arg(box.group).arg(m_bones.value(box.bone)) +
-                        QLatin1String(numbers);
-                if (!box.name.isEmpty())
-                    qc += QStringLiteral(" \"%1\"").arg(box.name);
-                qc += QLatin1Char('\n');
-            }
-        }
-    }
-    qc += QStringLiteral("\n// .qc block generated by HLMV ends.\n\n");
-    return qc;
-}
 
 int CBoneControlWindow::handleEvent(mxEvent* event) {
     if (event->event != mxEvent::Action)
         return 0;
-    const bool loaded = !m_bones.isEmpty();
+    const bool loaded = !m_bones.empty();
     auto* boxes = CurrentSet();
     switch (event->action) {
         case IDC_BONE_BONELIST:
@@ -2519,9 +2232,7 @@ int CBoneControlWindow::handleEvent(mxEvent* event) {
 
         case IDC_BONE_HITBOXADDSET:
             if (loaded) {
-                m_settings.hitboxSets.push_back({
-                    QString::asprintf("set%02d", int(m_settings.hitboxSets.size()) + 1), {}
-                });
+                m_settings.hitboxSets.push_back({std::format("set{:02}", m_settings.hitboxSets.size() + 1), {}});
                 ComputeHitboxSetList(int(m_settings.hitboxSets.size()) - 1);
                 ComputeHitboxList();
             }
@@ -2539,7 +2250,7 @@ int CBoneControlWindow::handleEvent(mxEvent* event) {
         case IDC_BONE_HITBOXSETNAME:
             if (boxes && !m_eHitboxSetName->text().isEmpty()) {
                 const int set = m_settings.hitboxSet;
-                m_settings.hitboxSets[set].name = m_eHitboxSetName->text();
+                m_settings.hitboxSets[set].name = FromQt(m_eHitboxSetName->text());
                 ComputeHitboxSetList(set);
             }
             break;
@@ -2550,14 +2261,14 @@ int CBoneControlWindow::handleEvent(mxEvent* event) {
                 auto &box = (*boxes)[m_hitbox];
                 box.group = m_eHitboxGroup->text().toInt();
                 if (event->action == IDC_BONE_UPDATE_HITBOX)
-                    box.name = m_eHitboxName->text();
+                    box.name = FromQt(m_eHitboxName->text());
                 m_panel->redraw();
             }
             break;
 
         case IDC_BONE_ADD_HITBOX:
             if (boxes && loaded) {
-                boxes->push_back({m_bone, 0, QVector3D(-8, -8, -8), QVector3D(8, 8, 8), QVector3D(), 0, QString()});
+                boxes->push_back({m_bone, 0, Vec3(-8, -8, -8), Vec3(8, 8, 8), Vec3(), 0, std::string()});
                 ComputeHitboxList();
                 OnHitboxSelected(int(m_boneHitboxes.size()) - 1);
             }
@@ -2575,13 +2286,13 @@ int CBoneControlWindow::handleEvent(mxEvent* event) {
             break;
 
         case IDC_BONE_SURFACEPROP:
-            if (m_bone < m_surfaceProps.size())
+            if (size_t(m_bone) < m_surfaceProps.size())
                 m_surfaceProps[m_bone] = m_cSurfaceProp->getLabel();
             break;
 
         case IDC_BONE_APPLY_TO_CHILDREN:
             // Bones are stored parent-first, so one forward pass reaches every descendant.
-            for (qsizetype i = m_bone + 1; i < m_surfaceProps.size(); ++i)
+            for (size_t i = m_bone + 1; i < m_surfaceProps.size(); ++i)
                 for (int parent = m_parents[i]; parent >= 0; parent = m_parents[parent])
                     if (parent == m_bone) {
                         m_surfaceProps[i] = m_surfaceProps[m_bone];
@@ -2591,7 +2302,8 @@ int CBoneControlWindow::handleEvent(mxEvent* event) {
 
         case IDC_BONE_GENERATEQC:
             if (loaded)
-                QGuiApplication::clipboard()->setText(SerializeQC());
+                QGuiApplication::clipboard()->setText(ToQt(BuildHitboxQC(
+                    m_bones, m_surfaceProps, m_parents, m_settings.hitboxSets, m_cAutoHitbox->isChecked())));
             break;
 
         default:

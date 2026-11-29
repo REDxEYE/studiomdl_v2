@@ -6,9 +6,8 @@
 #include <array>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <vector>
-
-#include <QStringList>
 
 #include "studio.h"
 
@@ -16,8 +15,8 @@ struct Vertex;
 
 struct FlexController
 {
-    QString name;
-    QString type;
+    std::string name;
+    std::string type;
     float min = 0, max = 1;
 };
 
@@ -51,7 +50,7 @@ struct MeshFlex
 
 struct MdlFlexData
 {
-    QStringList descs;
+    std::vector<std::string> descs;
     std::vector<FlexController> controllers;
     std::vector<FlexRule> rules;
     std::vector<MeshFlex> flexes;

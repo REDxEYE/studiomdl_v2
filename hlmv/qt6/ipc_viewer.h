@@ -22,7 +22,7 @@
 //   mouse {type: press|move|release, x, y, button: left|middle|right, modifiers: [ctrl, shift, alt]}
 //   wheel {delta, x, y}              engine input to the viewport, as the user's mouse
 //   render {path}                    draws a frame and saves it (PNG by extension); returns its size
-//   state {}                         draws a frame; ViewportControl::inspect plus the errors reported since load
+//   state {}                         draws a frame; ModelRenderer::inspect plus the errors reported since load
 //   quit {}
 
 #include <memory>
@@ -33,7 +33,7 @@
 #include <QStringList>
 
 #include "mdl_mesh.h"
-#include "viewport.h"
+#include "qt_viewport.h"
 
 class IpcViewer final : public QObject
 {
@@ -52,12 +52,12 @@ private:
     QJsonObject Mouse(const QJsonObject &request, bool wheel);
     QJsonObject Render(const QJsonObject &request);
     QJsonObject State();
-    ViewportControl &Control() const;
+    ModelRenderer &Control() const;
 
     QString m_shaderDirectory;
     QLocalServer m_server;
     ViewportSettings m_settings;
-    std::unique_ptr<QOpenGLWidget> m_viewport;
+    std::unique_ptr<QtViewport> m_viewport;
     MdlInfo m_info;
     std::vector<FlexController> m_controllers;
     QStringList m_errors;

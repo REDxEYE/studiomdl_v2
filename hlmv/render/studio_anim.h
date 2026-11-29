@@ -4,14 +4,15 @@
 // studio_utils.cpp sequence/layer/pose parameter helpers) on top of the engine's bone setup
 // (libs/bonesetup IBoneSetup/CIKContext, libs/utils CStudioHdr). Engine types stay in the .cpp.
 
+#include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
-#include <QMatrix4x4>
-#include <QString>
-#include <QStringList>
-
 #include "mdl_jiggle.h"
+#include "render_math.h"
 
 class StudioAnimation
 {
@@ -19,21 +20,21 @@ public:
     static constexpr int MaxLayers = 8; // upstream MAXSTUDIOANIMLAYERS
     static constexpr float DefaultBlendTime = 0.2f;
 
-    explicit StudioAnimation(const QString &mdlPath); // throws std::runtime_error
+    explicit StudioAnimation(std::string_view mdlPath); // UTF-8; throws std::runtime_error
     ~StudioAnimation();
     StudioAnimation(const StudioAnimation &) = delete;
     StudioAnimation &operator=(const StudioAnimation &) = delete;
 
     int BoneCount() const;
     int SequenceCount() const;
-    QString SequenceName(int sequence) const;
-    QString ActivityName(int64_t sequence) const;
+    std::string SequenceName(int sequence) const;
+    std::string ActivityName(int64_t sequence) const;
     bool IsHidden(int64_t sequence) const;     // STUDIO_HIDDEN
     int FacePoserType(int64_t sequence) const; // keyvalues faceposer { type }: 2 posture, 1 gesture, 0 other
-    QStringList ActivityModifiers(int sequence) const;
+    std::vector<std::string> ActivityModifiers(int sequence) const;
 
     int PoseParameterCount() const;
-    QString PoseParameterName(int parameter) const;
+    std::string PoseParameterName(int parameter) const;
     bool GetPoseParameterRange(int parameter, float *min, float *max) const;
     float SetPoseParameter(int parameter, float value); // value in parameter units; returns the clamped value
     float GetPoseParameter(int parameter) const;
@@ -69,7 +70,7 @@ public:
     bool enableIK = false;
 
     // Bone-to-model matrices for the current pose. `modelToView` is the camera transform jiggle bones react to.
-    void SetUpBones(std::vector<QMatrix4x4> &boneToModel, const QMatrix4x4 &modelToView = {});
+    void SetUpBones(std::vector<Mat4> &boneToModel, const Mat4 &modelToView = {});
 
     // The main model's jiggle rule of `bone`, and changing it in the viewer's copy of the MDL (SaveMdlJiggles writes
     // the files). SetJiggle returns false, changing nothing, when the bone has another procedural rule.

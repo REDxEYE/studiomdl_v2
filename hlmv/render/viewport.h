@@ -2,11 +2,13 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
 
-#include <QColor>
-#include <QJsonObject>
-#include <QOpenGLWidget>
-#include <QVector3D>
+#include "render_math.h"
 
 #include "mdl_mesh.h"
 #include "vmt_patch.h"
@@ -23,9 +25,9 @@ class StudioAnimation;
 
 struct ViewportSettings
 {
-    QColor background{64, 64, 64};
-    QColor light{255, 255, 255};
-    QColor ambient{77, 77, 77}; // HLMV default 0.3
+    RenderColor background{64, 64, 64};
+    RenderColor light{255, 255, 255};
+    RenderColor ambient{77, 77, 77}; // HLMV default 0.3
     bool specular = true;
     bool wireframe = false;
     bool wireframeOverlay = false;
@@ -49,7 +51,7 @@ struct ViewportSettings
     std::shared_ptr<StudioAnimation> animation; // poses skinned models each frame; null draws the rest pose
     float speedScale = 1.0f;                    // HLMV's speedScale: animation clock multiplier
     float fov = 65.0f; // horizontal degrees, like HLMV's PerspectiveX
-    std::function<void(const QString &)> reportError;
+    std::function<void(std::string_view)> reportError;
     std::function<void(const ViewportStats &)> reportStats;
     std::vector<float> flexRaw; // per flex controller, 0..1 like HLMV's StudioModel::m_flexweight
     int flexRevision = 0;       // bump after changing flexRaw
@@ -57,23 +59,68 @@ struct ViewportSettings
     std::vector<MaterialEdits> materialEdits;
     int materialRevision = 0;
     // After each (re)build of MDL texture `index`'s material: its load error, or the VMT parameters its shader ignores.
-    std::function<void(int index, const QString &error, const QStringList &ignored)> reportMaterial;
+    std::function<void(int index, std::string_view error, const std::vector<std::string> &ignored)> reportMaterial;
 };
 
-// What `hlmv --ipc` drives beyond ViewportSettings; the viewports CreateSfm*Viewport return implement it.
-class ViewportControl
+struct ViewportInspection
+{
+    struct Camera {
+        float yaw, pitch, zoom, fov;
+        Vec3 pan, eye, target;
+    } camera;
+    struct Attachment {
+        std::string name, bone;
+        Vec3 origin, x, y, z;
+    };
+    struct Eye {
+        std::string bone;
+        Vec3 origin, forward;
+        float radius, irisScale;
+    };
+    struct Flex {
+        std::string name;
+        float min, max, value;
+    };
+    std::vector<Attachment> attachments;
+    std::vector<Eye> eyes;
+    std::vector<Flex> flexControllers;
+    float maxEyeDeflection;
+    int bones;
+    std::vector<std::string> materials;
+    std::optional<Vec3> eyeTarget;
+};
+
+// Owns the model and GPU resources, not the window or context. The host makes a desktop
+// compatibility context current for initialize, render, readPixels and destruction.
+// The host binds the target framebuffer and sets its pixel viewport before render.
+class ModelRenderer
 {
 public:
-    virtual ~ViewportControl() = default;
-    // The orbit camera: yaw / pitch radians of the camera around the model center (yaw 0, pitch 0 looks from +X,
-    // yaw pi/2 from +Y), zoom 1 frames the model, pan offsets the orbit target in model units.
-    virtual void setCamera(float yaw, float pitch, float zoom, QVector3D pan) = 0;
-    // The last drawn frame: camera, attachment and eyeball frames in model space, the eye target, flex controllers.
-    virtual QJsonObject inspect() const = 0;
-};
+    using GLProc = void (*)();
+    using GLResolver = GLProc (*)(void *, const char *);
+    enum class Drag { Orbit, Pan, Light };
+    struct Options {
+        std::string vertexPath, fragmentPath, modelPath, shaderDirectory;
+        bool check = false, checker = false;
+    };
 
-void ConfigureSfmViewport();
-std::unique_ptr<QOpenGLWidget> CreateSfmViewport(QString vertexShader, QString fragmentShader, QString modelPath,
-                                                 MdlMesh mesh, bool check, bool checker, ViewportSettings *settings = nullptr);
-std::unique_ptr<QOpenGLWidget> CreateSfmVcsViewport(QString shaderDirectory, QString modelPath, MdlMesh mesh,
-                                                    bool check, ViewportSettings &settings);
+    ModelRenderer(Options options, MdlMesh mesh, ViewportSettings *settings = nullptr);
+    ~ModelRenderer();
+    void initialize(GLResolver resolve, void *context);
+    void resize(int width, int height);
+    void render();
+    void readPixels(int width, int height, std::span<std::uint8_t> rgba) const; // GL row order: bottom first
+    bool animating() const; // clock-driven material proxies
+    std::optional<int> exitCode() const; // probe check or fatal error without a settings callback
+    bool drag(Drag mode, float dx, float dy);
+    bool wheel(float angleDelta);
+    // Yaw and pitch are radians, pan is in model units.
+    void setCamera(float yaw, float pitch, float zoom, Vec3 pan);
+    ViewportInspection::Camera camera() const;
+    ViewportInspection inspect() const;
+    void boneLabels(const std::function<void(float, float, std::string_view)> &draw) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> d;
+};
