@@ -1,8 +1,29 @@
 #include "model_session.h"
 #include "studio_anim.h"
+#include "tier1_v2/path_utils.hpp"
 
 #include <algorithm>
 #include <exception>
+
+std::string FindSfmShaderDirectory(std::string_view path)
+{
+    if (path.empty())
+        return {};
+    const auto root = vstd::paths::to_fs(path);
+    for (const auto *relative : {"game/platform/shaders/fxc", "platform/shaders/fxc", "."})
+    {
+        const auto shaders = root / relative;
+        std::error_code error;
+        if (std::filesystem::is_regular_file(shaders / "vertexlit_and_unlit_generic_vs30.vcs", error) &&
+            std::filesystem::is_regular_file(shaders / "vertexlit_and_unlit_generic_ps30.vcs", error))
+        {
+            const auto absolute = std::filesystem::absolute(shaders, error);
+            if (!error)
+                return vstd::paths::to_utf8(absolute.lexically_normal());
+        }
+    }
+    return {};
+}
 
 MdlMesh LoadViewerModel(std::string_view path, ViewportSettings &settings,
                        const std::function<void(std::string_view)> &warn)

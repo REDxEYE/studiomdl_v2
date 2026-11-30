@@ -41,26 +41,26 @@ struct ProgramContext
 {
     bool textured = false; // real MDL geometry and materials, not the probe quad or checker
     bool hasTangents = false;
-    Vec3 center;           // model centre, where distant lights are packed around
+    Vector center{0, 0, 0};           // model centre, where distant lights are packed around
 };
 
 // Per-frame engine state: HLMV's one directional light and uniform ambient cube.
 struct FrameState
 {
-    Vec3 camera;         // model space
-    Vec3 lightDirection; // direction of travel
-    Vec3 center;
-    Vec4 light{1, 1, 1, 1}, ambient{0.3f, 0.3f, 0.3f, 1};
+    Vector camera{0, 0, 0};         // model space
+    Vector lightDirection{0, 0, 0}; // direction of travel
+    Vector center{0, 0, 0};
+    Vector4D light{1, 1, 1, 1}, ambient{0.3f, 0.3f, 0.3f, 1};
     bool specular = true;
     // studiorender's R_MouthSetupVertexShader for mouth 0: -forward in model space and the mouth flex weight
     // (Teeth's $forward, $illumfactor); unset for models without mouths, where the VMT values apply.
-    std::optional<Vec4> mouth;
+    std::optional<Vector4D> mouth;
 };
 
 // studiorender's per-eyeball state (R_StudioEyeballPosition) as SetEyeMaterialVars hands it to eye shaders.
 struct EyeState
 {
-    Vec4 origin, up, irisU, irisV;
+    Vector4D origin{0, 0, 0, 0}, up{0, 0, 0, 0}, irisU{0, 0, 0, 0}, irisV{0, 0, 0, 0};
 };
 
 class Shader

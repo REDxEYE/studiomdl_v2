@@ -85,9 +85,9 @@ public:
     // The GL texture a slot shows: the shared VTF upload MaterialParams loaded for it, else the slot itself.
     GlTexture &Resolve(GlTexture &slot);
     // Value a proxy wrote to `key`, e.g. "$color2": scalars replicated, vectors xyz (w = 1 under size 4).
-    std::optional<Vec4> ProxyValue(const char *key) const;
-    // A proxy-written matrix such as "$basetexturetransform", laid out like VMatrix (row-major).
-    std::optional<Mat4> ProxyTransform(const char *key) const;
+    std::optional<Vector4D> ProxyValue(const char *key) const;
+    // A proxy-written matrix such as "$basetexturetransform" (row-major, UV translation in column 3).
+    std::optional<VMatrix> ProxyTransform(const char *key) const;
     bool HasTimeVaryingProxies() const;
 
     std::unique_ptr<MaterialProxies> proxies; // null without a "Proxies" block
@@ -111,7 +111,7 @@ public:
     float getFloat(const char *key, float fallback = 0);
     std::string getString(const char *key);
     // [r g b] in 0..1 or {r g b} in 0..255, like Source's material vector parser; leaves `value` when absent.
-    void getVector(const char *key, Vec4 &value);
+    void getVector(const char *key, Vector4D &value);
     // Loads texture `key`, or a 1x1 `fallback` when absent (Source binds its default textures). Returns the
     // file path, or "(default)"; `hasAlpha` receives ITexture::IsTranslucent; `opaqueAlpha` reads the alpha channel as 1.
     std::string getTexture(GlTexture &texture, const char *key, RenderColor fallback, bool srgb, bool *hasAlpha = nullptr,

@@ -50,7 +50,7 @@ std::string MaterialParams::getString(const char *key)
     return std::string(m_kv.GetString(key));
 }
 
-void MaterialParams::getVector(const char *key, Vec4 &value)
+void MaterialParams::getVector(const char *key, Vector4D &value)
 {
     const auto text = getString(key);
     if (text.empty())
@@ -63,7 +63,7 @@ void MaterialParams::getVector(const char *key, Vec4 &value)
     if (!(input >> x >> y >> z) || !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z))
         fail(std::format("invalid {}", key));
     const float scale = bytes ? 1.f / 255.f : 1.f;
-    value = {x * scale, y * scale, z * scale, value.w()};
+    value = {x * scale, y * scale, z * scale, value.w};
 }
 
 std::string MaterialParams::getTexture(GlTexture &texture, const char *key, RenderColor fallback, bool srgb, bool *hasAlpha,
@@ -178,8 +178,8 @@ void Material::UpdateProxies(double seconds)
 }
 
 bool Material::HasTimeVaryingProxies() const { return proxies && proxies->timeVarying(); }
-std::optional<Vec4> Material::ProxyValue(const char *key) const { return proxies ? proxies->value(key) : std::nullopt; }
-std::optional<Mat4> Material::ProxyTransform(const char *key) const { return proxies ? proxies->transform(key) : std::nullopt; }
+std::optional<Vector4D> Material::ProxyValue(const char *key) const { return proxies ? proxies->value(key) : std::nullopt; }
+std::optional<VMatrix> Material::ProxyTransform(const char *key) const { return proxies ? proxies->transform(key) : std::nullopt; }
 
 void Material::BindBaseTexture() { BindTexture(base, 0); }
 

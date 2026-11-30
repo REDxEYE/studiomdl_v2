@@ -39,8 +39,6 @@ std::string BuildEventSoundQC(std::string_view frame, std::string_view sound);
 // ---- Model tab text --------------------------------------------------------------------------------------------
 
 std::string FormatModelInfo(const MdlMesh &mesh);
-// StudioModel::SetBodygroup's body index: each part's submodel times the product of earlier parts' counts.
-std::string FormatBodyInfo(const MdlInfo &info, int materialCount, const std::vector<int> &bodygroups);
 
 // ---- Sequence list ---------------------------------------------------------------------------------------------
 

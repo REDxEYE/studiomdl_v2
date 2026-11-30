@@ -75,8 +75,8 @@ std::string BuildHitboxQC(const std::vector<std::string> &bones, const std::vect
             {
                 qc += std::format("$hbox {} \"{}\"\t", box.group, bone(box.bone));
                 qc += std::format("  {:7.2f} {:7.2f} {:7.2f}  {:7.2f} {:7.2f} {:7.2f}  {:7.2f} {:7.2f} {:7.2f} {:7.2f}",
-                                  box.min.x(), box.min.y(), box.min.z(), box.max.x(), box.max.y(), box.max.z(),
-                                  box.angles.x(), box.angles.y(), box.angles.z(), box.radius);
+                                  box.min.x, box.min.y, box.min.z, box.max.x, box.max.y, box.max.z,
+                                  box.angles.x, box.angles.y, box.angles.z, box.radius);
                 if (!box.name.empty())
                     qc += std::format(" \"{}\"", box.name);
                 qc += '\n';
@@ -119,18 +119,6 @@ std::string FormatModelInfo(const MdlMesh &mesh)
                        "Sequences: {5}\n",
                        info.bones.size(), mesh.batches.size(), info.boneControllers, info.hitboxes, info.hitboxSets,
                        info.sequences.size());
-}
-
-std::string FormatBodyInfo(const MdlInfo &info, int materialCount, const std::vector<int> &bodygroups)
-{
-    int64_t body = 0, base = 1;
-    for (size_t i = 0; i < info.bodyModels.size() && i < bodygroups.size(); ++i)
-    {
-        body += bodygroups[i] * base;
-        base *= int64_t(info.bodyModels[i].size());
-    }
-    return std::format("Materials: {}\nSkin Families: {}\nBodyparts: {}\nAttachments: {}\nBody index: {}\n", materialCount,
-                       info.skinFamilies, info.bodyParts.size(), info.attachments.size(), body);
 }
 
 // ---- Sequence list ---------------------------------------------------------------------------------------------

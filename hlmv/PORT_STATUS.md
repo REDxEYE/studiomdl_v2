@@ -4,6 +4,10 @@ The Qt frontend lives in `qt6/`. `hlmv_render` contains the renderer, asset load
 model/editing logic; it does not link Qt. The frontend supplies a current desktop OpenGL
 compatibility context, then binds its framebuffer and forwards paint, resize and input.
 The shader probe uses the same renderer through the Qt host.
+Model and camera math use Valve's `mathlib`. The fixed-function overlays convert Source clip
+depth and matrix storage to OpenGL at upload; the translated SFM shaders handle their own clip conversion.
+
+## Qt frontend
 
 All control-panel tabs use native Qt layouts, with scrollbars when needed. Controls keep their
 original `IDC_*` IDs. **Stub** = laid out, accepts input, no effect. **Partial** = works for some

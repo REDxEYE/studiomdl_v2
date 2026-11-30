@@ -124,7 +124,7 @@ void ApplyFlexes(const MdlFlexData &flex, std::span<const float> weights, std::s
 {
     out.assign(base.begin(), base.end());
     std::vector<bool> touched(base.size());
-    const auto delta = [](const float *d) { return Vec3(d[0], d[1], d[2]); };
+    const auto delta = [](const float *d) { return Vector(d[0], d[1], d[2]); };
     for (const auto &mesh : flex.flexes)
     {
         // A static viewer has no lagged weights, so studiorender's w2/w4 equal w1/w3.
@@ -151,8 +151,8 @@ void ApplyFlexes(const MdlFlexData &flex, std::span<const float> weights, std::s
         if (touched[i])
         {
             auto &v = out[i];
-            const auto n = Vec3(v.normal[0], v.normal[1], v.normal[2]).normalized();
-            const auto t = Vec3(v.tangent[0], v.tangent[1], v.tangent[2]).normalized();
+            const auto n = Vector(v.normal[0], v.normal[1], v.normal[2]).Normalized();
+            const auto t = Vector(v.tangent[0], v.tangent[1], v.tangent[2]).Normalized();
             for (int j = 0; j < 3; ++j)
             {
                 v.normal[j] = n[j];

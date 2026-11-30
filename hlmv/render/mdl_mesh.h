@@ -38,14 +38,14 @@ struct VertexWeights
 struct MdlAttachment
 {
     int bone;
-    Mat4 local; // attachment to bone
+    matrix3x4_t local; // attachment to bone
 };
 
 // mstudioeyeball_t fields studiorender's R_StudioEyeballPosition reads.
 struct MdlEyeball
 {
     int bone;
-    Vec3 org, up, forward;
+    Vector org{0, 0, 0}, up{0, 0, 0}, forward{0, 0, 0};
     float zoffset, radius, irisScale;
 };
 
@@ -53,7 +53,7 @@ struct MdlEyeball
 struct MdlMouth
 {
     int bone;
-    Vec3 forward;
+    Vector forward{0, 0, 0};
     int flexdesc;
 };
 
@@ -66,14 +66,14 @@ struct MdlInfo
     std::vector<std::vector<std::string>> bodyModels; // submodel names per body part
     int lodCount = 1;
     int boneControllers = 0, hitboxes = 0, hitboxSets = 0, skinFamilies = 0;
-    Vec3 hullMin, hullMax;
+    Vector hullMin{0, 0, 0}, hullMax{0, 0, 0};
 };
 
 struct MdlHitbox
 {
     int bone, group;
-    Vec3 min, max;
-    Vec3 angles; // pitch, yaw, roll degrees (angOffsetOrientation)
+    Vector min{0, 0, 0}, max{0, 0, 0};
+    Vector angles{0, 0, 0}; // pitch, yaw, roll degrees (angOffsetOrientation)
     float radius;     // capsule radius; 0 for boxes
     std::string name;
 };
@@ -91,7 +91,7 @@ struct MdlMesh
     std::vector<MeshBatch> batches;
     std::vector<std::string> textures;
     std::vector<std::string> materialPaths;
-    Vec3 center;
+    Vector center{0, 0, 0};
     bool hasTangents;
     float radius;
     MdlInfo info;
@@ -99,8 +99,8 @@ struct MdlMesh
     std::vector<int16_t> skinTable;               // families x skinRefs texture indices
     int skinRefs = 0;
     std::vector<VertexWeights> weights;           // per vertex; empty for static props
-    std::vector<Mat4> poseToBone;                 // inverse bind pose per bone (mstudiobone_t::poseToBone)
-    std::vector<Mat4> bones;                      // rest pose bone-to-model, or inverse bind for static props
+    std::vector<matrix3x4_t> poseToBone;          // inverse bind pose per bone (mstudiobone_t::poseToBone)
+    std::vector<matrix3x4_t> bones;               // rest pose bone-to-model, or inverse bind for static props
     std::vector<int> boneParents;
     std::vector<MdlAttachment> attachments;
     std::vector<MdlHitboxSet> hitboxSets;
@@ -118,7 +118,7 @@ struct MdlMesh
 MdlMesh LoadMdlMesh(std::string_view path); // UTF-8 path; throws std::runtime_error
 
 // Linear blend skinning: out = sum(weight * boneToModel[bone] * poseToBone[bone]) applied to base.
-void SkinVertices(const MdlMesh &mesh, std::span<const Vertex> base, std::span<const Mat4> boneToModel,
+void SkinVertices(const MdlMesh &mesh, std::span<const Vertex> base, std::span<const matrix3x4_t> boneToModel,
                   std::vector<Vertex> &out);
 
 // Bounds of the indexed vertices -> mesh.center/radius; false (mesh unchanged) when degenerate or non-finite.

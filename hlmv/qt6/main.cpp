@@ -8,6 +8,8 @@
 #include <QSettings>
 
 #include "ipc_viewer.h"
+#include "model_session.h"
+#include "qt_types.h"
 #include "mdlviewer.h"
 #include "qt_viewport.h"
 
@@ -15,17 +17,7 @@ namespace
 {
 QString FindSfmShaders(const QString &folder)
 {
-    if (folder.isEmpty())
-        return {};
-    const QDir root(folder);
-    for (const auto *relative : {"game/platform/shaders/fxc", "platform/shaders/fxc", "."})
-    {
-        const QDir shaders(root.filePath(QString::fromLatin1(relative)));
-        if (QFileInfo(shaders.filePath(QStringLiteral("vertexlit_and_unlit_generic_vs30.vcs"))).isFile() &&
-            QFileInfo(shaders.filePath(QStringLiteral("vertexlit_and_unlit_generic_ps30.vcs"))).isFile())
-            return shaders.absolutePath();
-    }
-    return {};
+    return ToQt(FindSfmShaderDirectory(FromQt(folder)));
 }
 
 QString ChooseSfmShaders()

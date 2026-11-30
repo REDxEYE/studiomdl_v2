@@ -108,10 +108,10 @@ const RenderColor kWhite{255, 255, 255}, kBlack{0, 0, 0}, kGray{160, 160, 164}, 
 struct GenericMaterial : Material
 {
     std::vector<std::pair<int, std::unique_ptr<GlTexture>>> textures; // sampler unit, texture
-    std::map<int, Vec4> psConstants, vsConstants;                    // pc / vc register, value
+    std::map<int, Vector4D> psConstants, vsConstants;                    // pc / vc register, value
     bool opacityFromBaseAlpha = false;
     // c1's inputs before GammaToLinear, so proxies can replace $color/$color2/$alpha per frame
-    Vec4 color{1, 1, 1, 1}, color2{1, 1, 1, 1};
+    Vector4D color{1, 1, 1, 1}, color2{1, 1, 1, 1};
     float alpha = 1;
     bool hasDetail = false;
 
@@ -127,9 +127,9 @@ float GammaToLinear(float gamma)
     return gamma <= 0.04045f ? gamma / 12.92f : std::pow((gamma + 0.055f) / 1.055f, 2.4f);
 }
 
-Vec4 GammaToLinear(const Vec4 &color)
+Vector4D GammaToLinear(const Vector4D &color)
 {
-    return {GammaToLinear(color.x()), GammaToLinear(color.y()), GammaToLinear(color.z()), color.w()};
+    return {GammaToLinear(color.x), GammaToLinear(color.y), GammaToLinear(color.z), color.w};
 }
 
 // $envmap into `texture`; HLMV binds hlmv/cubemap as the local cubemap env_cubemap resolves to. False without $envmap
@@ -181,7 +181,7 @@ bool ParseFloat(std::string_view text, float &value)
 
 // A colour parameter written as [r g b], {r g b} or one float for all channels (Source's material var parser
 // accepts both); keeps `value.w`.
-Vec4 GetColor(MaterialParams &params, const char *key, Vec4 value)
+Vector4D GetColor(MaterialParams &params, const char *key, Vector4D value)
 {
     const std::string raw = params.getString(key);
     const auto text = Trimmed(raw);
@@ -193,11 +193,11 @@ Vec4 GetColor(MaterialParams &params, const char *key, Vec4 value)
         return value;
     }
     const float scalar = params.getFloat(key);
-    return {scalar, scalar, scalar, value.w()};
+    return {scalar, scalar, scalar, value.w};
 }
 
 // $detailscale as one float or [x y]; Source's default is 4.
-Vec2 DetailScale(MaterialParams &params)
+Vector2D DetailScale(MaterialParams &params)
 {
     const std::string raw = params.getString("$detailscale");
     auto text = Trimmed(raw);
@@ -223,9 +223,9 @@ struct EyeMaterial : Material
     GlTexture ambientOccl{GlTexture::Target2D}; // EyeRefract sampler 3
     GlTexture lightwarp{GlTexture::Target2D};   // EyeRefract sampler 4, with $lightwarptexture
     GlTexture envmap{GlTexture::TargetCubeMap}; // EyeRefract sampler 2
-    Vec4 const0;                                // EyeRefract c0: $dilation, $glossiness, 0, $corneabumpstrength
-    Vec4 ambientOcclColor;                      // EyeRefract c5: $ambientocclcolor, $ambientocclusion
-    Vec4 const6;                                // EyeRefract c6: 1, $eyeballradius, 1, $parallaxstrength
+    Vector4D const0{0, 0, 0, 0};                                // EyeRefract c0: $dilation, $glossiness, 0, $corneabumpstrength
+    Vector4D ambientOcclColor{0, 0, 0, 0};                      // EyeRefract c5: $ambientocclcolor, $ambientocclusion
+    Vector4D const6{0, 0, 0, 0};                                // EyeRefract c6: 1, $eyeballradius, 1, $parallaxstrength
 };
 
 // HLMV has no procedural eye glint here and no SSAO buffer; the eye shaders bind these instead.
@@ -271,17 +271,18 @@ void InitStandard(ShaderProgram &state, Inputs inputs, bool lights)
     const int lightCount = program.uniformLocation("i0");
     state.lit = lightCount >= 0;
     state.specular = phong;
-    std::array<Vec4, 97> vc{};
+    std::array<Vector4D, 97> vc;
+    vc.fill({0, 0, 0, 0});
     vc[0] = {0, 1, 2, 0.5f}; // Source math constants, including the D3D-to-GL Z fixup.
     if (lights || state.lit)
     {
         // HLMV defaults: six equal ambient faces and one white directional light at yaw 180°.
-        std::fill_n(vc.begin() + 21, 6, Vec4(0.3f, 0.3f, 0.3f, 1));
+        std::fill_n(vc.begin() + 21, 6, Vector4D(0.3f, 0.3f, 0.3f, 1));
         // eye_refract_vs30 evaluates four light slots unconditionally: give the unused ones no colour.
         for (int light = 0; light < 4; ++light)
         {
             const int base = 27 + 5 * light;
-            vc[base] = light ? Vec4(0, 0, 0, 1) : Vec4(1, 1, 1, 1); // RGB, directional flag.
+            vc[base] = light ? Vector4D(0, 0, 0, 1) : Vector4D(1, 1, 1, 1); // RGB, directional flag.
             vc[base + 1] = {-1, 0, 0, 0}; // Direction of travel, spot flag.
             vc[base + 2] = {0, 0, 0, 1};  // Position (unused for directional lights).
             vc[base + 3] = {0, 1, 1, 1};  // Non-spot defaults.
@@ -301,27 +302,28 @@ void InitStandard(ShaderProgram &state, Inputs inputs, bool lights)
     vc[49] = {0, 1, 0, 0};
     vc[52] = vc[48];
     vc[53] = vc[49];
-    const Vec4 bones[] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
-    std::array<Vec4, 31> pc{};
+    const Vector4D bones[] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+    std::array<Vector4D, 31> pc;
+    pc.fill({0, 0, 0, 0});
     pc[1] = {1, 1, 1, 1};  // White modulation, opaque alpha; Eyes: glint damping (ambient luminance above 0.01).
     pc[30] = {1, 1, 1, 1}; // LDR tone-mapping scales (x output, z envmap); fog is disabled by zero VS fog constants.
     program.setUniformValueArray("vc", vc.data(), state.lit ? int(vc.size()) : 67);
     program.setUniformValueArray("vcbones", bones, 3);
-    program.setUniformValue("vcscreen", Vec4{});
+    program.setUniformValue("vcscreen", Vector4D(0, 0, 0, 0));
     program.setUniformValueArray("pc", pc.data(), pc.size());
     for (int unit = 0; unit < 16; ++unit) // units match register numbers; unused names resolve to no uniform
         program.setUniformValue(std::format("sampler{}", unit).c_str(), unit);
 }
 
 // Source's pixel shaders pack a directional light as a distant point.
-Vec4 PackedLight(const FrameState &frame) { return Vec4(frame.center - frame.lightDirection * 10000, 0); }
+Vector4D PackedLight(const FrameState &frame) { return WithW(frame.center - frame.lightDirection * 10000, 0); }
 
 void SetStandardFrame(ShaderProgram &state, const FrameState &frame)
 {
     auto &program = state.gl;
-    program.setUniformValue("vc[2]", Vec4(frame.camera, 0));
-    program.setUniformValue("vc[28]", Vec4(frame.lightDirection, 0));
-    const std::array<Vec4, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
+    program.setUniformValue("vc[2]", WithW(frame.camera, 0));
+    program.setUniformValue("vc[28]", WithW(frame.lightDirection, 0));
+    const std::array<Vector4D, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
     program.setUniformValueArray("vc[21]", cube.data(), 6);
     program.setUniformValue("vc[27]", frame.light);
 }
@@ -339,26 +341,26 @@ void ApplyProxies(GlProgram &program, GenericMaterial &material, int detailRegis
     for (const auto &[key, target] : {std::pair{"$color", &color}, std::pair{"$color2", &color2}})
         if (const auto value = material.ProxyValue(key))
         {
-            *target = {value->x(), value->y(), value->z(), 1};
+            *target = {value->x, value->y, value->z, 1};
             modulated = true;
         }
     if (const auto value = material.ProxyValue("$alpha"))
     {
-        alpha = std::clamp(value->x(), 0.f, 1.f);
+        alpha = std::clamp(value->x, 0.f, 1.f);
         modulated = true;
     }
     if (modulated)
-        program.setUniformValue("pc[1]", GammaToLinear(Vec4((color * color2).toVector3D(), alpha)));
+        program.setUniformValue("pc[1]", GammaToLinear(WithW((color * color2).AsVector3D(), alpha)));
     if (const auto transform = material.ProxyTransform("$basetexturetransform"))
     {
-        program.setUniformValue("vc[48]", transform->row(0));
-        program.setUniformValue("vc[49]", transform->row(1));
+        program.setUniformValue("vc[48]", MatrixGetRowAsVector4D(*transform, 0));
+        program.setUniformValue("vc[49]", MatrixGetRowAsVector4D(*transform, 1));
     }
     if (material.hasDetail)
         if (const auto factor = material.ProxyValue("$detailblendfactor"))
         {
             auto color = material.psConstants.at(detailRegister);
-            color.setW(factor->x());
+            color.w = factor->x;
             program.setUniformValue(detailRegister == 0 ? "pc[0]" : "pc[4]", color);
         }
 }
@@ -390,7 +392,7 @@ public:
         BindMaterial(program.gl, generic);
         ApplyProxies(program.gl, generic, 4);
         // The generic pixel shader uses c20.w to select texture alpha instead of 1 before modulation.
-        program.gl.setUniformValue("pc[20]", Vec4(frame.camera, generic.opacityFromBaseAlpha));
+        program.gl.setUniformValue("pc[20]", WithW(frame.camera, generic.opacityFromBaseAlpha));
     }
 };
 
@@ -408,10 +410,10 @@ public:
     {
         SetStandardFrame(state, frame);
         auto &program = state.gl;
-        const std::array<Vec4, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
+        const std::array<Vector4D, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
         program.setUniformValueArray("pc[4]", cube.data(), 6);
-        program.setUniformValue("pc[11]", Vec4(frame.camera, 0)); // GetWorldSpaceCameraPosition
-        program.setUniformValue("pc[20]", Vec4(frame.light.toVector3D(), 0));
+        program.setUniformValue("pc[11]", WithW(frame.camera, 0)); // GetWorldSpaceCameraPosition
+        program.setUniformValue("pc[20]", WithW(frame.light.AsVector3D(), 0));
         program.setUniformValue("pc[21]", PackedLight(frame));
     }
 
@@ -421,7 +423,7 @@ public:
         BindMaterial(state.gl, material);
         ApplyProxies(state.gl, material, 0);
         if (!frame.specular) // the probe's highlight check: Phong boost off
-            state.gl.setUniformValue("pc[19]", Vec4(material.psConstants[19].toVector3D(), 0));
+            state.gl.setUniformValue("pc[19]", WithW(material.psConstants[19].AsVector3D(), 0));
     }
 };
 
@@ -441,9 +443,9 @@ public:
     {
         SetStandardFrame(state, frame);
         auto &program = state.gl;
-        const std::array<Vec4, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
+        const std::array<Vector4D, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
         program.setUniformValueArray("pc[5]", cube.data(), 6);
-        program.setUniformValue("pc[13]", Vec4(frame.light.toVector3D(), 0));
+        program.setUniformValue("pc[13]", WithW(frame.light.AsVector3D(), 0));
         program.setUniformValue("pc[14]", PackedLight(frame));
     }
 
@@ -452,7 +454,7 @@ public:
         auto &material = static_cast<GenericMaterial &>(base);
         BindMaterial(state.gl, material);
         ApplyProxies(state.gl, material, 4);
-        state.gl.setUniformValue("pc[20]", Vec4(frame.camera, material.opacityFromBaseAlpha));
+        state.gl.setUniformValue("pc[20]", WithW(frame.camera, material.opacityFromBaseAlpha));
     }
 };
 
@@ -478,7 +480,7 @@ public:
     void SetFrame(ShaderProgram &state, const FrameState &frame) const override
     {
         SetStandardFrame(state, frame);
-        state.gl.setUniformValue("pc[11]", Vec4(frame.camera, 0));
+        state.gl.setUniformValue("pc[11]", WithW(frame.camera, 0));
     }
 
     void SetDraw(ShaderProgram &state, Material &base, const FrameState &, const EyeState &eye) const override
@@ -490,9 +492,9 @@ public:
         material.BindTexture(material.iris, 1);
         m_constants.black.bind(2); // shortcut: no procedural glint (studiorender's R_StudioEyeballGlint render target)
         program.setUniformValue("vc[49]", eye.up);
-        program.setUniformValue("vc[52]", Vec4()); // $glintu/$glintv project onto the unused glint
-        program.setUniformValue("vc[53]", Vec4());
-        program.setUniformValue("pc[1]", Vec4(1, 1, 1, 1)); // glint damping
+        program.setUniformValue("vc[52]", Vector4D(0, 0, 0, 0)); // $glintu/$glintv project onto the unused glint
+        program.setUniformValue("vc[53]", Vector4D(0, 0, 0, 0));
+        program.setUniformValue("pc[1]", Vector4D(1, 1, 1, 1)); // glint damping
     }
 
 private:
@@ -514,13 +516,13 @@ public:
     {
         SetStandardFrame(state, frame);
         auto &program = state.gl;
-        program.setUniformValue("pc[4]", Vec4(frame.camera, 0)); // EyeRefract's camera register
-        program.setUniformValue("pc[20]", Vec4(frame.light.toVector3D(), 0));
+        program.setUniformValue("pc[4]", WithW(frame.camera, 0)); // EyeRefract's camera register
+        program.setUniformValue("pc[20]", WithW(frame.light.AsVector3D(), 0));
         program.setUniformValue("pc[21]", PackedLight(frame));
         // PI_SetPixelShaderAmbientLightCubeLuminance(10): mean Rec.601 luminance of the cube, saturated.
         const auto &a = frame.ambient;
-        const float luminance = std::clamp(0.3f * a.x() + 0.59f * a.y() + 0.11f * a.z(), 0.f, 1.f);
-        program.setUniformValue("pc[10]", Vec4(luminance, luminance, luminance, luminance));
+        const float luminance = std::clamp(0.3f * a.x + 0.59f * a.y + 0.11f * a.z, 0.f, 1.f);
+        program.setUniformValue("pc[10]", Vector4D(luminance, luminance, luminance, luminance));
     }
 
     void SetDraw(ShaderProgram &state, Material &base, const FrameState &, const EyeState &eye) const override
@@ -567,9 +569,9 @@ public:
         SetStandardFrame(state, frame);
         auto &program = state.gl;
         // The bumped pixel shader lights per pixel: ambient cube c4..c9, light c20/c21 (PI_SetPixelShader*).
-        const std::array<Vec4, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
+        const std::array<Vector4D, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
         program.setUniformValueArray("pc[4]", cube.data(), 6);
-        program.setUniformValue("pc[20]", Vec4(frame.light.toVector3D(), 0));
+        program.setUniformValue("pc[20]", WithW(frame.light.AsVector3D(), 0));
         program.setUniformValue("pc[21]", PackedLight(frame));
     }
 
@@ -579,7 +581,7 @@ public:
         auto &program = state.gl;
         BindMaterial(program, material);
         program.setUniformValue("vc[48]", frame.mouth.value_or(material.vsConstants[48]));
-        program.setUniformValue("pc[11]", Vec4(frame.camera, material.psConstants[11].w()));
+        program.setUniformValue("pc[11]", WithW(frame.camera, material.psConstants[11].w));
     }
 };
 
@@ -613,9 +615,9 @@ private:
         const bool bump = params.has("$bumpmap");
         if (bump)
             params.getTexture(out->addTexture(1), "$bumpmap", kFlatNormal, false);
-        Vec4 forward{1, 0, 0, 0};
+        Vector4D forward{1, 0, 0, 0};
         params.getVector("$forward", forward);
-        out->vsConstants[48] = Vec4(forward.toVector3D(), params.getFloat("$illumfactor", 1));
+        out->vsConstants[48] = WithW(forward.AsVector3D(), params.getFloat("$illumfactor", 1));
         out->psConstants[11] = {0, 0, 0, bump ? params.getFloat("$phongexponent", 100) : 0};
         EvaluateBlend(params, *out, baseAlpha, std::clamp(params.getFloat("$alpha", 1), 0.f, 1.f));
         auto &combo = out->combo;
@@ -647,13 +649,13 @@ private:
         out->color = GetColor(params, "$color", {1, 1, 1, 1});
         out->color2 = GetColor(params, "$color2", {1, 1, 1, 1});
         out->alpha = std::clamp(params.getFloat("$alpha", 1), 0.f, 1.f);
-        const auto modulation = Vec4((out->color * out->color2).toVector3D(), out->alpha);
+        const auto modulation = WithW((out->color * out->color2).AsVector3D(), out->alpha);
         // Materials sharing a program must reset the transform after another draw's TextureScroll.
         out->vsConstants[48] = {1, 0, 0, 0};
         out->vsConstants[49] = {0, 1, 0, 0};
         ps[1] = GammaToLinear(modulation);
 
-        out->opacityFromBaseAlpha = EvaluateBlend(params, *out, baseAlpha, modulation.w());
+        out->opacityFromBaseAlpha = EvaluateBlend(params, *out, baseAlpha, modulation.w);
 
         const auto texture = [&](int unit, const char *key, RenderColor fallback, bool srgb) {
             if (!params.has(key))
@@ -672,8 +674,8 @@ private:
             // IsSRGBDetailTexture: detail over base, fade and base over detail blend colours.
             texture(unit, "$detail", kGray, mode == 2 || mode == 3 || mode == 4);
             const auto scale = DetailScale(params);
-            out->vsConstants[52] = {scale.x(), 0, 0, 0};
-            out->vsConstants[53] = {0, scale.y(), 0, 0};
+            out->vsConstants[52] = {scale.x, 0, 0, 0};
+            out->vsConstants[53] = {0, scale.y, 0, 0};
             out->hasDetail = true;
             return mode;
         };
@@ -703,13 +705,13 @@ private:
                 ps[2] = {contrast, contrast, contrast, 0};
                 ps[3] = GetColor(params, "$envmapsaturation", {1, 1, 1, 0});
             }
-            ps[4] = Vec4(selfIllumTint.toVector3D(), detailMode >= 0 ? params.getFloat("$detailblendfactor", 1) : 1);
+            ps[4] = WithW(selfIllumTint.AsVector3D(), detailMode >= 0 ? params.getFloat("$detailblendfactor", 1) : 1);
             if (selfIllumFresnel)
             {
-                Vec4 minMaxExp{0, 1, 1, 0};
+                Vector4D minMaxExp{0, 1, 1, 0};
                 params.getVector("$selfillumfresnelminmaxexp", minMaxExp);
-                const float bias = minMaxExp.y() != 0 ? minMaxExp.x() / minMaxExp.y() : 0;
-                ps[11] = {1 - bias, bias, minMaxExp.z(), minMaxExp.y()};
+                const float bias = minMaxExp.y != 0 ? minMaxExp.x / minMaxExp.y : 0;
+                ps[11] = {1 - bias, bias, minMaxExp.z, minMaxExp.y};
             }
             ps[12] = {tintFactor, 0, 0, 0};
             combo.vs = "vertexlit_and_unlit_generic_bump_vs30";
@@ -738,8 +740,8 @@ private:
                 const float contrast = params.getFloat("$envmapcontrast");
                 ps[2] = {contrast, contrast, contrast, 0};
             }
-            ps[3] = Vec4(GetColor(params, "$envmapsaturation", {1, 1, 1, 0}).toVector3D(), selfIllumMask);
-            ps[4] = Vec4(selfIllumTint.toVector3D(), detailMode >= 0 ? params.getFloat("$detailblendfactor", 1) : 1);
+            ps[3] = WithW(GetColor(params, "$envmapsaturation", {1, 1, 1, 0}).AsVector3D(), selfIllumMask);
+            ps[4] = WithW(selfIllumTint.AsVector3D(), detailMode >= 0 ? params.getFloat("$detailblendfactor", 1) : 1);
             if (detailMode >= 0)
                 ps[10] = GammaToLinear(GetColor(params, "$detailtint", {1, 1, 1, 0}));
             ps[11] = {params.getFloat("$selfillummaskscale", 1), 0, 0, 0};
@@ -785,27 +787,27 @@ private:
         const bool rimLight = params.getInt("$rimlight") != 0;
 
         const float exponent = params.getFloat("$phongexponent");
-        Vec4 fresnelBoost{0, 0.5f, 1, params.getFloat("$phongboost", 1)};
-        if (!std::isfinite(exponent) || exponent < 0 || !std::isfinite(fresnelBoost.w()))
+        Vector4D fresnelBoost{0, 0.5f, 1, params.getFloat("$phongboost", 1)};
+        if (!std::isfinite(exponent) || exponent < 0 || !std::isfinite(fresnelBoost.w))
             params.fail("invalid Phong exponent or boost");
         params.getVector("$phongfresnelranges", fresnelBoost);
         auto tint = GetColor(params, "$phongtint", {1, 1, 1, 4});
         if (rimLight)
-            tint.setW(std::max(params.getFloat("$rimlightexponent", 4), 1.f));
+            tint.w = std::max(params.getFloat("$rimlightexponent", 4), 1.f);
         const bool albedoTint = params.getInt("$phongalbedotint") != 0;
-        if (tint.toVector3D().isNull()) // no constant tint: the exponent map's albedo tint, or white
-            tint = albedoTint && exponentTexture ? Vec4(-1, 0, 0, tint.w()) : Vec4(1, 1, 1, tint.w());
+        if (tint.AsVector3D() == vec3_origin) // no constant tint: the exponent map's albedo tint, or white
+            tint = albedoTint && exponentTexture ? Vector4D(-1, 0, 0, tint.w) : Vector4D(1, 1, 1, tint.w);
 
-        ps[0] = Vec4(selfIllumTint.toVector3D(),
+        ps[0] = WithW(selfIllumTint.AsVector3D(),
                           detailMode >= 0 ? params.getFloat("$detailblendfactor", 1) : params.getFloat("$phongalbedoboost", 1));
         if (envmap)
-            ps[2] = Vec4(GetColor(params, "$envmaptint", {1, 1, 1, 0}).toVector3D(), normalAlphaEnvmapMask);
+            ps[2] = WithW(GetColor(params, "$envmaptint", {1, 1, 1, 0}).AsVector3D(), normalAlphaEnvmapMask);
         if (selfIllumFresnel)
         {
-            Vec4 minMaxExp{0, 1, 1, 0};
+            Vector4D minMaxExp{0, 1, 1, 0};
             params.getVector("$selfillumfresnelminmaxexp", minMaxExp);
-            const float bias = minMaxExp.y() != 0 ? minMaxExp.x() / minMaxExp.y() : 0;
-            ps[3] = {1 - bias, bias, minMaxExp.z(), minMaxExp.y()};
+            const float bias = minMaxExp.y != 0 ? minMaxExp.x / minMaxExp.y : 0;
+            ps[3] = {1 - bias, bias, minMaxExp.z, minMaxExp.y};
         }
         ps[10] = {envmap ? params.getFloat("$envmapfresnel") : 0, float(baseLuminancePhongMask), exponent,
                   float(selfIllumMask)};

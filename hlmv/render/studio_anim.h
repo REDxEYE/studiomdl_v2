@@ -70,7 +70,7 @@ public:
     bool enableIK = false;
 
     // Bone-to-model matrices for the current pose. `modelToView` is the camera transform jiggle bones react to.
-    void SetUpBones(std::vector<Mat4> &boneToModel, const Mat4 &modelToView = {});
+    void SetUpBones(std::vector<matrix3x4_t> &boneToModel, const matrix3x4_t &modelToView = g_MatrixIdentity);
 
     // The main model's jiggle rule of `bone`, and changing it in the viewer's copy of the MDL (SaveMdlJiggles writes
     // the files). SetJiggle returns false, changing nothing, when the bone has another procedural rule.

@@ -233,7 +233,7 @@ void MaterialProxies::build(KeyValues &block, const std::function<int(const std:
 namespace
 {
 // CMaterialVar's string forms: "[x y z]" / "{r g b}" (0..255), the texture-transform matrix text, or a number.
-bool ParseVec(std::string_view text, Vec4 &out, int &size)
+bool ParseVec(std::string_view text, Vector4D &out, int &size)
 {
     const bool bytes = text.starts_with('{');
     if (!(bytes || text.starts_with('[')) || text.size() < 3 || text.back() != (bytes ? '}' : ']'))
@@ -241,15 +241,30 @@ bool ParseVec(std::string_view text, Vec4 &out, int &size)
     const auto parts = Words(text.substr(1, text.size() - 2));
     if (parts.size() < 2 || parts.size() > 4)
         return false;
-    out = {};
+    out.Init();
     for (size_t i = 0; i < parts.size(); ++i)
         out[int(i)] = ToFloat(parts[i]) * (bytes ? 1.f / 255.f : 1.f);
     size = int(parts.size());
     return true;
 }
 
+// TextureTransform proxy and VMT matrix text share one composition (importvmt.cpp's):
+// translate(center + translate) * rotateZ(rotate) * scale * translate(-center).
+VMatrix BuildTextureTransform(const float center[2], const float scale[2], float rotate, const float translate[2])
+{
+    VMatrix m, step;
+    MatrixBuildTranslation(m, -center[0], -center[1], 0);
+    MatrixBuildScale(step, scale[0], scale[1], 1);
+    MatrixMultiply(step, m, m);
+    MatrixBuildRotateZ(step, rotate);
+    MatrixMultiply(step, m, m);
+    MatrixBuildTranslation(step, center[0] + translate[0], center[1] + translate[1], 0);
+    MatrixMultiply(step, m, m);
+    return m;
+}
+
 // "center .5 .5 scale 1 1 rotate 0 translate 0 0" in any order, composed like TextureTransform.
-bool ParseMatrix(std::string_view text, Mat4 &out)
+bool ParseMatrix(std::string_view text, VMatrix &out)
 {
     const auto words = Words(text);
     float center[2] = {.5f, .5f}, scale[2] = {1, 1}, rotate = 0, translate[2] = {0, 0};
@@ -267,12 +282,7 @@ bool ParseMatrix(std::string_view text, Mat4 &out)
     }
     if (!any)
         return false;
-    out.setToIdentity();
-    out.translate(translate[0], translate[1]);
-    out.translate(center[0], center[1]);
-    out.rotate(rotate, 0, 0, 1);
-    out.scale(scale[0], scale[1], 1);
-    out.translate(-center[0], -center[1]);
+    out = BuildTextureTransform(center, scale, rotate, translate);
     return true;
 }
 
@@ -287,6 +297,7 @@ int ProxyInt(double value)
 int MaterialProxies::create(const std::string &name)
 {
     m_vars.push_back({.name = name});
+    m_vars.back().m.Identity();
     m_tainted.push_back(false);
     return int(m_vars.size()) - 1;
 }
@@ -332,6 +343,7 @@ int MaterialProxies::find(std::string_view text, int *comp)
 
 MaterialProxies::MaterialProxies(KeyValues &vmt, const std::function<int(const std::string &)> &frameCount)
 {
+    InitHlmvMath();
     for (auto *kv = vmt.GetFirstValue(); kv; kv = kv->GetNextValue())
     {
         const auto name = LowerAscii(kv->GetName());
@@ -355,7 +367,7 @@ MaterialProxies::MaterialProxies(KeyValues &vmt, const std::function<int(const s
     m_alphaVar = find("$alpha");
     // A non-numeric "$frame"/"$alpha" is not a number: Source leaves the shader default.
     if (m_vars[frameVar].type != Var::Scalar)
-        m_vars[frameVar].type = Var::Scalar, m_vars[frameVar].v = {};
+        m_vars[frameVar].type = Var::Scalar, m_vars[frameVar].v.Init();
     if (m_vars[m_alphaVar].type != Var::Scalar)
         m_vars[m_alphaVar].type = Var::Scalar, m_vars[m_alphaVar].v = {1, 0, 0, 0};
     if (auto *proxies = vmt.FindKey("Proxies"))
@@ -384,13 +396,13 @@ float MaterialProxies::number(const In &in) const
 float MaterialProxies::scalarOf(int var) const
 {
     const auto &v = m_vars[var];
-    return v.type == Var::Scalar || v.type == Var::Vec ? v.v.x() : 0;
+    return v.type == Var::Scalar || v.type == Var::Vec ? v.v.x : 0;
 }
 
-Vec4 MaterialProxies::vecOf(int var, int size) const
+Vector4D MaterialProxies::vecOf(int var, int size) const
 {
     const auto &v = m_vars[var];
-    Vec4 out;
+    Vector4D out(0, 0, 0, 0);
     if (v.type == Var::Vec)
     {
         for (int i = 0; i < size; ++i)
@@ -437,7 +449,7 @@ void MaterialProxies::setScalar(const Step &s, float value)
     r.v = {value, 0, 0, 0};
 }
 
-void MaterialProxies::setVec(const Step &s, Vec4 value, int size)
+void MaterialProxies::setVec(const Step &s, Vector4D value, int size)
 {
     auto &r = m_vars[s.res];
     r.written = true;
@@ -470,7 +482,7 @@ void MaterialProxies::run(const Step &s, float time)
         if (!kind.vec)
             return setScalar(s, apply(scalarOf(s.a), scalarOf(s.b)));
         const auto a = vecOf(s.a, kind.size), b = vecOf(s.b, kind.size);
-        Vec4 out;
+        Vector4D out(0, 0, 0, 0);
         for (int i = 0; i < kind.size; ++i)
             out[i] = apply(a[i], b[i]);
         return setVec(s, out, kind.size);
@@ -513,7 +525,7 @@ void MaterialProxies::run(const Step &s, float time)
         if (kind.vec)
         {
             const auto a = vecOf(s.a, kind.size);
-            const bool first = a.x() != 0 || (kind.size > 1 && a.y() != 0) || (kind.size > 2 && a.z() != 0) || (kind.size > 3 && a.w() != 0);
+            const bool first = a.x != 0 || (kind.size > 1 && a.y != 0) || (kind.size > 2 && a.z != 0) || (kind.size > 3 && a.w != 0);
             return setVec(s, first ? a : vecOf(s.b, kind.size), kind.size);
         }
         return setScalar(s, scalarOf(s.a) != 0 ? scalarOf(s.a) : scalarOf(s.b));
@@ -564,30 +576,27 @@ void MaterialProxies::run(const Step &s, float time)
         auto &r = m_vars[s.res];
         r.written = true;
         if (r.type == Var::Matrix)
-            r.m = Mat4(scale, 0, 0, u, 0, scale, 0, v, 0, 0, 1, 0, 0, 0, 0, 1);
+            r.m.Init(scale, 0, 0, u, 0, scale, 0, v, 0, 0, 1, 0, 0, 0, 0, 1);
         else
             r.type = Var::Vec, r.size = 3, r.v = {u, v, 0, 0};
         return;
     }
     case TextureTransform:
     {
-        float center[2] = {.5f, .5f}, translation[2] = {};
-        if (s.center >= 0)
-            center[0] = vecOf(s.center, 2).x(), center[1] = vecOf(s.center, 2).y();
-        Mat4 m;
-        if (s.translate >= 0)
-            translation[0] = vecOf(s.translate, 2).x(), translation[1] = vecOf(s.translate, 2).y();
-        m.translate(translation[0], translation[1]);
-        m.translate(center[0], center[1]);
-        if (s.rotate >= 0)
-            m.rotate(scalarOf(s.rotate), 0, 0, 1);
-        if (s.scale >= 0)
-            m.scale(vecOf(s.scale, 2).x(), vecOf(s.scale, 2).y(), 1);
-        m.translate(-center[0], -center[1]);
+        float center[2] = {.5f, .5f}, scale[2] = {1, 1}, translate[2] = {0, 0};
+        const auto load = [&](int var, float (&dst)[2]) {
+            if (var < 0)
+                return;
+            const auto v = vecOf(var, 2);
+            dst[0] = v.x, dst[1] = v.y;
+        };
+        load(s.center, center);
+        load(s.scale, scale);
+        load(s.translate, translate);
         auto &r = m_vars[s.res];
         r.written = true;
         r.type = Var::Matrix;
-        r.m = m;
+        r.m = BuildTextureTransform(center, scale, s.rotate >= 0 ? scalarOf(s.rotate) : 0.f, translate);
         return;
     }
     case AnimatedTexture:
@@ -617,7 +626,7 @@ int MaterialProxies::intValue(const char *key) const
 {
     for (const auto &v : m_vars)
         if (iequals(v.name, key))
-            return v.type == Var::Scalar || v.type == Var::Vec ? ProxyInt(v.v.x()) : 0;
+            return v.type == Var::Scalar || v.type == Var::Vec ? ProxyInt(v.v.x) : 0;
     return 0;
 }
 
@@ -629,24 +638,24 @@ bool MaterialProxies::writes(const char *key) const
 std::optional<float> MaterialProxies::alpha() const
 {
     const auto &v = m_vars[m_alphaVar];
-    return v.written ? std::optional(v.v.x()) : std::nullopt;
+    return v.written ? std::optional(v.v.x) : std::nullopt;
 }
 
-std::optional<Vec4> MaterialProxies::value(const char *key) const
+std::optional<Vector4D> MaterialProxies::value(const char *key) const
 {
     for (const auto &v : m_vars)
         if (v.written && iequals(v.name, key))
         {
             if (v.type == Var::Scalar)
-                return Vec4(v.v.x(), v.v.x(), v.v.x(), v.v.x());
+                return Vector4D(v.v.x, v.v.x, v.v.x, v.v.x);
             if (v.type == Var::Vec)
-                return Vec4(v.v.x(), v.v.y(), v.size > 2 ? v.v.z() : 0, v.size > 3 ? v.v.w() : 1);
+                return Vector4D(v.v.x, v.v.y, v.size > 2 ? v.v.z : 0, v.size > 3 ? v.v.w : 1);
             return std::nullopt;
         }
     return std::nullopt;
 }
 
-std::optional<Mat4> MaterialProxies::transform(const char *key) const
+std::optional<VMatrix> MaterialProxies::transform(const char *key) const
 {
     for (const auto &v : m_vars)
         if (v.written && v.type == Var::Matrix && iequals(v.name, key))

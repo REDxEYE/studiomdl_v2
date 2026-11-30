@@ -145,9 +145,9 @@ public:
     template<class T> void setUniformValue(const char* name, T value) const { setUniformValue(uniformLocation(name), value); }
     void setUniformValue(int location, float value) const { hlmv_gl::glUniform1f(location, value); }
     void setUniformValue(int location, int value) const { hlmv_gl::glUniform1i(location, value); }
-    void setUniformValue(int location, const Vec4& value) const { hlmv_gl::glUniform4fv(location, 1, value.v); }
-    void setUniformValueArray(const char* name, const Vec4* values, int count) const {
-        hlmv_gl::glUniform4fv(uniformLocation(name), count, values[0].v);
+    void setUniformValue(int location, const Vector4D& value) const { hlmv_gl::glUniform4fv(location, 1, value.Base()); }
+    void setUniformValueArray(const char* name, const Vector4D* values, int count) const {
+        hlmv_gl::glUniform4fv(uniformLocation(name), count, values[0].Base());
     }
     void enableAttributeArray(int loc) const { if (loc >= 0) hlmv_gl::glEnableVertexAttribArray(loc); }
     void disableAttributeArray(int loc) const { if (loc >= 0) hlmv_gl::glDisableVertexAttribArray(loc); }
@@ -155,7 +155,7 @@ public:
         if (loc >= 0) hlmv_gl::glVertexAttribPointer(loc, count, type, GL_FALSE, stride,
                                                    reinterpret_cast<const void*>(static_cast<std::intptr_t>(offset)));
     }
-    void setAttributeValue(int loc, const Vec4& v) const { if (loc >= 0) hlmv_gl::glVertexAttrib4fv(loc, v.v); }
+    void setAttributeValue(int loc, const Vector4D& v) const { if (loc >= 0) hlmv_gl::glVertexAttrib4fv(loc, v.Base()); }
 private:
     GLuint m_id = 0;
     int m_shaders = 0;

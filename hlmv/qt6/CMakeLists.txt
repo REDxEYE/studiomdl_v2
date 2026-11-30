@@ -10,7 +10,7 @@ target_link_libraries(hlmv_qt_viewport PUBLIC hlmv_render Qt6::OpenGLWidgets)
 if (STUDIOMDL_BUILD_HLMV)
     add_executable(hlmv main.cpp mdlviewer.cpp controlpanel.cpp jiggle_window.cpp mx.cpp ipc_viewer.cpp)
     set_target_properties(hlmv PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/..")
-    target_link_libraries(hlmv PRIVATE hlmv_qt_viewport Qt6::Network)
+    target_link_libraries(hlmv PRIVATE hlmv_qt_viewport hlmv_gui Qt6::Network)
     qt_add_resources(hlmv "icon" PREFIX "/hlmv" BASE ../upstream FILES ../upstream/icon1.ico)
 endif ()
 

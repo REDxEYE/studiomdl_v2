@@ -95,19 +95,6 @@ namespace {
         set.models.push_back(std::move(host));
         return *set.models.back();
     }
-
-    void ToMat4(const matrix3x4_t &m, Mat4 &out) {
-        out = Mat4(m[0][0], m[0][1], m[0][2], m[0][3],
-                   m[1][0], m[1][1], m[1][2], m[1][3],
-                   m[2][0], m[2][1], m[2][2], m[2][3],
-                   0, 0, 0, 1);
-    }
-
-    matrix3x4_t FromMat4(const Mat4 &m) {
-        return matrix3x4_t(m(0, 0), m(0, 1), m(0, 2), m(0, 3),
-                           m(1, 0), m(1, 1), m(1, 2), m(1, 3),
-                           m(2, 0), m(2, 1), m(2, 2), m(2, 3));
-    }
 } // namespace
 
 // Host side of the engine's studiohdr_t <-> mdlcache link (engine: datacache/mdlcache.cpp).
@@ -231,7 +218,7 @@ struct alignas(16) StudioAnimation::Impl {
     }
 };
 
-StudioAnimation::StudioAnimation(const std::string_view mdlPath) : d(std::make_unique<Impl>()) {
+StudioAnimation::StudioAnimation(const std::string_view mdlPath) : d((InitHlmvMath(), std::make_unique<Impl>())) {
     const auto absolute = AbsolutePath(mdlPath);
     auto lowered = absolute;
     vstd::make_lower_ascii(lowered); // same byte offsets as `absolute`
@@ -479,7 +466,7 @@ float StudioAnimation::GetTransitionAmount() const {
 // upstream StudioModel::SetUpBones without the viewer-only parts: bones stay in model space, and physics
 // preview, merged models and head turn are not ported. Jiggle bones simulate in `modelToView` space, as upstream
 // does through g_viewtransform, so orbiting or panning the camera swings them like moving the model.
-void StudioAnimation::SetUpBones(std::vector<Mat4> &boneToModel, const Mat4 &modelToView) {
+void StudioAnimation::SetUpBones(std::vector<matrix3x4_t> &boneToModel, const matrix3x4_t &modelToView) {
     CStudioHdr* pStudioHdr = &d->hdr;
     const mstudioseqdesc_t &seqdesc = pStudioHdr->pSeqdesc(d->sequence);
     // The viewer draws bones, attachments and hitboxes at any time, so every bone is set up.
@@ -545,6 +532,7 @@ void StudioAnimation::SetUpBones(std::vector<Mat4> &boneToModel, const Mat4 &mod
     const mstudiobone_t* pbones = pStudioHdr->pBone(0);
     CBoneAccessor bones(d->boneToWorld);
     ALIGN16 matrix3x4a_t bonematrix;
+    std::optional<matrix3x4_t> toModel;
     for (int i = 0; i < pStudioHdr->numbones(); i++) {
         if (!HasFlag(pStudioHdr->boneFlags(i), boneMask)) {
             // upstream writes NaN here; the viewer keeps the bone at its default pose so overlays stay drawable
@@ -572,11 +560,12 @@ void StudioAnimation::SetUpBones(std::vector<Mat4> &boneToModel, const Mat4 &mod
                 ConcatTransforms(d->boneToWorld[pbones[i].parent], bonematrix, goalMX);
             if (d->realtime != d->jiggleTime) {
                 const auto* jiggleInfo = static_cast<const mstudiojigglebone_t*>(pbones[i].pProcedure());
-                const matrix3x4_t toView = FromMat4(modelToView), toModel = FromMat4(modelToView.inverted());
+                if (!toModel)
+                    toModel = InverseAffine(modelToView);
                 matrix3x4a_t goalView, jiggledView, jiggled, goalInverse;
-                ConcatTransforms(toView, goalMX, goalView);
+                ConcatTransforms(modelToView, goalMX, goalView);
                 d->jiggle.BuildJiggleTransformations(i, d->realtime, jiggleInfo, goalView, jiggledView, false);
-                ConcatTransforms(toModel, jiggledView, jiggled);
+                ConcatTransforms(*toModel, jiggledView, jiggled);
                 MatrixInvert(goalMX, goalInverse);
                 ConcatTransforms(goalInverse, jiggled, d->jiggleOffset[i]);
             }
@@ -595,9 +584,7 @@ void StudioAnimation::SetUpBones(std::vector<Mat4> &boneToModel, const Mat4 &mod
     }
     d->jiggleTime = d->realtime;
 
-    boneToModel.resize(pStudioHdr->numbones());
-    for (int i = 0; i < pStudioHdr->numbones(); i++)
-        ToMat4(d->boneToWorld[i], boneToModel[i]);
+    boneToModel.assign(d->boneToWorld, d->boneToWorld + pStudioHdr->numbones());
 }
 
 std::optional<JiggleParams> StudioAnimation::GetJiggle(int bone) const {

@@ -100,17 +100,8 @@ namespace {
         return std::all_of(f, f + sizeof(T) / sizeof(float), [](const float x) { return std::isfinite(x); });
     }
 
-    Vec3 ToVec3(const Vector &v) { return {v.x, v.y, v.z}; }
-
-    Mat4 ToMat4(const matrix3x4_t &m) {
-        return Mat4(m[0][0], m[0][1], m[0][2], m[0][3],
-                    m[1][0], m[1][1], m[1][2], m[1][3],
-                    m[2][0], m[2][1], m[2][2], m[2][3],
-                    0, 0, 0, 1);
-    }
-
     struct Skeleton {
-        std::vector<Mat4> boneToModel, modelToBone;
+        std::vector<matrix3x4_t> boneToModel, modelToBone;
         std::vector<int> parents;
     };
 
@@ -130,19 +121,24 @@ namespace {
             if (bone->parent < -1 || bone->parent >= i)
                 mdl.Fail("invalid studio bone parent");
             parents[i] = bone->parent;
-            const Quat rotation(bone->quat.w, bone->quat.x, bone->quat.y, bone->quat.z);
-            const float length = rotation.lengthSquared();
+            Quaternion rotation = bone->quat;
+            const float length = rotation.x * rotation.x + rotation.y * rotation.y + rotation.z * rotation.z +
+                                 rotation.w * rotation.w;
             if (!Finite(bone->pos) || !Finite(bone->poseToBone) || !std::isfinite(length) || length < 1e-8f)
                 mdl.Fail("invalid studio bone transform");
 
+            QuaternionNormalize(rotation);
+            matrix3x4_t local;
+            QuaternionMatrix(rotation, bone->pos, local);
             auto &world = boneToModel[i];
-            world.translate(ToVec3(bone->pos));
-            world.rotate(rotation.normalized());
             if (bone->parent >= 0)
-                world = boneToModel[bone->parent] * world;
-            modelToBone[i] = ToMat4(bone->poseToBone);
-            if (!std::ranges::all_of(std::span((world * modelToBone[i]).constData(), 16),
-                                     [](float x) { return std::isfinite(x); }))
+                ConcatTransforms(boneToModel[bone->parent], local, world);
+            else
+                world = local;
+            modelToBone[i] = bone->poseToBone;
+            matrix3x4_t skin;
+            ConcatTransforms(world, modelToBone[i], skin);
+            if (!skin.IsValid())
                 mdl.Fail("studio bone transform overflow");
         }
         return skeleton;
@@ -269,8 +265,8 @@ namespace {
         mdl.CheckTable(hdr->numhitboxsets, [&](int i) { return hdr->pHitboxSet(i); });
         for (int i = 0; i < hdr->numhitboxsets; ++i)
             info.hitboxes += hdr->pHitboxSet(i)->numhitboxes;
-        info.hullMin = ToVec3(hdr->hull_min);
-        info.hullMax = ToVec3(hdr->hull_max);
+        info.hullMin = hdr->hull_min;
+        info.hullMax = hdr->hull_max;
         return info;
     }
 
@@ -283,10 +279,11 @@ namespace {
                 mdl.Fail("invalid attachment");
             // Some shipped models (L4D2 survivor_coach) carry NaN rotations from studiomdl; the engine uses them as is,
             // so only that attachment is broken there. Here the bad entries take the identity's value instead.
-            auto local = ToMat4(attachment->local);
-            for (int k = 0; k < 16; ++k)
-                if (!std::isfinite(local.data()[k]))
-                    local.data()[k] = k % 5 == 0 ? 1.f : 0.f;
+            matrix3x4_t local = attachment->local;
+            for (int row = 0; row < 3; ++row)
+                for (int column = 0; column < 4; ++column)
+                    if (!std::isfinite(local[row][column]))
+                        local[row][column] = row == column ? 1.f : 0.f;
             result.attachments.push_back({attachment->localbone, local});
         }
 
@@ -303,7 +300,7 @@ namespace {
                     mdl.Fail("invalid hitbox");
                 const auto &angles = bbox->angOffsetOrientation;
                 MdlHitbox box{
-                    bbox->bone, bbox->group, ToVec3(bbox->bbmin), ToVec3(bbox->bbmax), {angles.x, angles.y, angles.z},
+                    bbox->bone, bbox->group, bbox->bbmin, bbox->bbmax, Vector(angles.x, angles.y, angles.z),
                     bbox->flCapsuleRadius
                 };
                 if (bbox->szhitboxnameindex)
@@ -438,6 +435,7 @@ namespace {
 } // namespace
 
 MdlMesh LoadMdlMesh(const std::string_view path) {
+    InitHlmvMath();
     const StudioFile mdl(path);
     auto absolute = vstd::paths::make_absolute_path(path);
     vstd::paths::fix_slashes(absolute, '/');
@@ -463,7 +461,7 @@ MdlMesh LoadMdlMesh(const std::string_view path) {
     // Static props keep bind-space vertices, so their bones sit at the inverse bind pose.
     if (rigid)
         for (const auto &bind: skeleton.modelToBone)
-            result.bones.push_back(bind.inverted());
+            result.bones.push_back(InverseAffine(bind));
     else {
         result.bones = skeleton.boneToModel;
         result.poseToBone = skeleton.modelToBone;
@@ -535,7 +533,7 @@ MdlMesh LoadMdlMesh(const std::string_view path) {
                     !std::isfinite(eyeball->iris_scale) || eyeball->iris_scale == 0)
                     mdl.Fail("invalid eyeball");
                 result.eyeballs.push_back({
-                    eyeball->bone, ToVec3(eyeball->org), ToVec3(eyeball->up), ToVec3(eyeball->forward), eyeball->zoffset,
+                    eyeball->bone, eyeball->org, eyeball->up, eyeball->forward, eyeball->zoffset,
                     eyeball->radius, eyeball->iris_scale
                 });
             }
@@ -582,7 +580,7 @@ MdlMesh LoadMdlMesh(const std::string_view path) {
         if (mouth->bone < 0 || mouth->bone >= boneCount || !Finite(mouth->forward) || mouth->flexdesc < 0 ||
             size_t(mouth->flexdesc) >= result.flex.descs.size())
             mdl.Fail("invalid mouth");
-        result.mouths.push_back({mouth->bone, ToVec3(mouth->forward), mouth->flexdesc});
+        result.mouths.push_back({mouth->bone, mouth->forward, mouth->flexdesc});
     }
     result.info = ReadInfo(mdl, hdr);
     return result;
@@ -600,9 +598,11 @@ bool FrameVertices(MdlMesh &mesh, const std::span<const Vertex> vertices) {
             mins[axis] = std::min(mins[axis], value);
             maxs[axis] = std::max(maxs[axis], value);
         }
-    const Vec3 lo(mins[0], mins[1], mins[2]);
-    const Vec3 hi(maxs[0], maxs[1], maxs[2]);
-    const float radius = (0.5f * hi - 0.5f * lo).length();
+    const Vector lo(mins[0], mins[1], mins[2]);
+    const Vector hi(maxs[0], maxs[1], maxs[2]);
+    if (!lo.IsValid() || !hi.IsValid())
+        return false;
+    const float radius = (0.5f * hi - 0.5f * lo).Length();
     if (!std::isfinite(radius) || radius < 1e-6f)
         return false;
     mesh.center = 0.5f * lo + 0.5f * hi;
@@ -611,31 +611,34 @@ bool FrameVertices(MdlMesh &mesh, const std::span<const Vertex> vertices) {
 }
 
 void SkinVertices(const MdlMesh &mesh, const std::span<const Vertex> base,
-                  const std::span<const Mat4> boneToModel,
+                  const std::span<const matrix3x4_t> boneToModel,
                   std::vector<Vertex> &out) {
-    std::vector<Mat4> skin(boneToModel.size());
+    std::vector<matrix3x4_t> skin(boneToModel.size(), matrix3x4_t(g_MatrixIdentity));
     for (size_t i = 0; i < skin.size() && i < mesh.poseToBone.size(); ++i)
-        skin[i] = boneToModel[i] * mesh.poseToBone[i];
+        ConcatTransforms(boneToModel[i], mesh.poseToBone[i], skin[i]);
     out.resize(base.size());
     for (size_t v = 0; v < base.size(); ++v) {
         const auto &in = base[v];
         const auto &weights = mesh.weights[v];
-        const Vec3 p(in.position[0], in.position[1], in.position[2]), n(in.normal[0], in.normal[1], in.normal[2]),
+        const Vector p(in.position[0], in.position[1], in.position[2]), n(in.normal[0], in.normal[1], in.normal[2]),
                 t(in.tangent[0], in.tangent[1], in.tangent[2]);
-        Vec3 position, normal, tangent;
+        Vector position(0, 0, 0), normal(0, 0, 0), tangent(0, 0, 0), transformed;
         for (int j = 0; j < weights.count; ++j) {
             const auto &matrix = skin[weights.bone[j]];
-            position += weights.weight[j] * matrix.map(p);
-            normal += weights.weight[j] * matrix.mapVector(n);
-            tangent += weights.weight[j] * matrix.mapVector(t);
+            VectorTransform(p, matrix, transformed);
+            position += weights.weight[j] * transformed;
+            VectorRotate(n, matrix, transformed);
+            normal += weights.weight[j] * transformed;
+            VectorRotate(t, matrix, transformed);
+            tangent += weights.weight[j] * transformed;
         }
-        normal.normalize();
-        tangent.normalize();
+        normal.NormalizeInPlace();
+        tangent.NormalizeInPlace();
         out[v] = {
-            .position = {position.x(), position.y(), position.z(), 1},
+            .position = {position.x, position.y, position.z, 1},
             .uv = {in.uv[0], in.uv[1]},
-            .normal = {normal.x(), normal.y(), normal.z()},
-            .tangent = {tangent.x(), tangent.y(), tangent.z(), in.tangent[3]}
+            .normal = {normal.x, normal.y, normal.z},
+            .tangent = {tangent.x, tangent.y, tangent.z, in.tangent[3]}
         };
     }
 }

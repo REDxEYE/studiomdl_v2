@@ -6,7 +6,7 @@
 
 namespace
 {
-bool Same(const std::optional<Vec4> &a, Vec4 b) { return a && a->x() == b.x() && a->y() == b.y() && a->z() == b.z() && a->w() == b.w(); }
+bool Same(const std::optional<Vector4D> &a, Vector4D b) { return a && a->x == b.x && a->y == b.y && a->z == b.z && a->w == b.w; }
 
 void Check(bool ok, const char *message)
 {
@@ -45,11 +45,11 @@ int main()
     material.proxies = std::make_unique<MaterialProxies>(kv, [](const std::string &key) { return key == "$basetexture" ? 3 : 0; });
     material.blend = MaterialBlend::Add;
     material.UpdateProxies(.5);
-    Check(Same(material.ProxyValue("$color2"), Vec4(.25f, .5f, .75f, 1)), "game-only output clobbered the neutral TF tint");
-    Check(Same(material.ProxyValue("$alpha"), Vec4(.25f, .25f, .25f, .25f)) && material.effectiveBlend() == MaterialBlend::BlendAdd,
+    Check(Same(material.ProxyValue("$color2"), Vector4D(.25f, .5f, .75f, 1)), "game-only output clobbered the neutral TF tint");
+    Check(Same(material.ProxyValue("$alpha"), Vector4D(.25f, .25f, .25f, .25f)) && material.effectiveBlend() == MaterialBlend::BlendAdd,
           "repeated proxies did not run in file order or proxy alpha did not affect blending");
     const auto uv = material.ProxyTransform("$basetexturetransform");
-    Check(uv && Same(uv->row(0), Vec4(1, 0, 0, .75f)),
+    Check(uv && Same(Vector4D((*uv)[0]), Vector4D(1, 0, 0, .75f)),
           "negative texture scroll did not wrap UV");
     Check(material.proxies->intValue("$frame") == 2, "wrong VTF frame at 0.5s");
     material.UpdateProxies(.75);

@@ -1,6 +1,12 @@
 // Qt port of upstream/controlpanel.cpp and upstream/attachments_window.cpp. Control IDs match upstream.
 
 #include "controlpanel.h"
+#include "flex_panel.h"
+#include "material_panel.h"
+#include "model_panel.h"
+#include "qc_panel.h"
+#include "render_panel.h"
+#include "sequence_panel.h"
 #include "studio_anim.h"
 
 #include <algorithm>
@@ -10,14 +16,12 @@
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QDoubleSpinBox>
-#include <QFormLayout>
 #include <QGroupBox>
 #include <QColorDialog>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QMessageBox>
 #include <QOpenGLWidget>
-#include <QRandomGenerator>
-#include <QPixmap>
 #include <QSignalBlocker>
 #include <QScrollArea>
 #include <QVBoxLayout>
@@ -26,7 +30,72 @@
 #include "model_session.h"
 #include "tier1_v2/string_utils.hpp"
 #include "viewport.h"
-#include "../include/tier1_v2/math_utils.hpp"
+
+class QtFlexPanel final : public QWidget, private ControlGrid {
+public:
+    QtFlexPanel(QWidget *parent, std::function<void()> redraw) : QWidget(parent)
+    {
+        auto *layout = new QVBoxLayout(this);
+        layout->addLayout(m_grid);
+        layout->addLayout(m_toolbar);
+        layout->addStretch();
+        m_panel.emplace(static_cast<ControlGrid &>(*this), std::move(redraw));
+        m_toolbar->addStretch();
+    }
+
+    void Load(std::vector<FlexController> controllers, ViewportSettings *settings)
+    {
+        m_panel->Load(std::move(controllers), settings);
+    }
+
+private:
+    static constexpr int Ticks = 100;
+
+    void AddSlider(int row, int column, std::function<void(float)> changed) override
+    {
+        auto *label = new QLabel(this);
+        auto *slider = new QSlider(Qt::Horizontal, this);
+        slider->setRange(0, Ticks);
+        slider->setToolTip(QStringLiteral("Flex Scale"));
+        connect(slider, &QSlider::valueChanged, this, [changed = std::move(changed)](int tick) {
+            changed(float(tick) / Ticks);
+        });
+        m_grid->addWidget(label, row, 2 * column, Qt::AlignVCenter);
+        m_grid->addWidget(slider, row, 2 * column + 1);
+        m_grid->setColumnStretch(2 * column + 1, 1);
+        m_sliders.emplace_back(label, slider);
+    }
+
+    void SetSlider(int index, std::string_view name, float value, bool enabled) override
+    {
+        const auto [label, slider] = m_sliders[index];
+        const auto text = ToQt(name);
+        label->setText(text);
+        label->setToolTip(text);
+        const QSignalBlocker block(slider);
+        slider->setValue(qRound(value * Ticks));
+        slider->setEnabled(enabled);
+    }
+
+    void AddButton(const char *text, std::function<void()> clicked) override
+    {
+        auto *button = new QPushButton(QString::fromUtf8(text), this);
+        connect(button, &QPushButton::clicked, this, std::move(clicked));
+        m_toolbar->addWidget(button);
+        m_buttons.push_back(button);
+    }
+
+    void SetButtonEnabled(int index, bool enabled) override { m_buttons[index]->setEnabled(enabled); }
+    void AddToolbarLabel() override { m_toolbar->addWidget(m_page = new QLabel(this)); }
+    void SetToolbarLabel(std::string_view text) override { m_page->setText(ToQt(text)); }
+
+    QGridLayout *m_grid = new QGridLayout;
+    QHBoxLayout *m_toolbar = new QHBoxLayout;
+    QLabel *m_page = nullptr;
+    std::vector<std::pair<QLabel *, QSlider *>> m_sliders;
+    std::vector<QPushButton *> m_buttons;
+    std::optional<FlexPanel> m_panel;
+};
 
 namespace {
     void AddScrollableTab(mxTab *tabs, QWidget *page, const char *title) {
@@ -76,16 +145,69 @@ namespace {
             list->add(item.c_str());
     }
 
-    QPixmap Swatch(const std::string &value) {
-        QPixmap swatch(14, 14);
-        swatch.fill(ToQt(ParseVmtColor(value)));
-        return swatch;
-    }
 } // namespace
+
+class QtModelPanel final : public QObject, private ModelPanelView {
+public:
+    QtModelPanel(mxWindow *parent, QGridLayout *controls, QGridLayout *info, std::function<void()> redraw)
+        : QObject(parent), m_parent(parent), m_controls(controls), m_info(info)
+    {
+        m_summary = new QLabel(parent);
+        m_bodyInfo = new QLabel(parent);
+        info->addWidget(m_summary, 0, 0, Qt::AlignTop);
+        info->addWidget(m_bodyInfo, 0, 1, Qt::AlignTop);
+        m_panel.emplace(static_cast<ModelPanelView &>(*this), std::move(redraw));
+    }
+
+    void Load(ModelPanelData data, ViewportSettings *settings) { m_panel->Load(std::move(data), settings); }
+
+private:
+    void AddChoice(ModelChoice id, const char *text, std::function<void(int)> changed) override
+    {
+        auto *choice = new QComboBox(m_parent);
+        choice->setToolTip(QString::fromUtf8(text));
+        choice->setMinimumContentsLength(12);
+        choice->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        const auto index = std::to_underlying(id);
+        constexpr int rows[] = {0, 0, 2}, columns[] = {0, 1, 0};
+        m_controls->addWidget(choice, rows[index], columns[index]);
+        m_choices[index] = choice;
+        connect(choice, &QComboBox::activated, this, std::move(changed));
+    }
+
+    void SetChoice(ModelChoice id, std::span<const std::string> names, int selected) override
+    {
+        auto *choice = m_choices[std::to_underlying(id)];
+        choice->clear();
+        for (const auto &name : names)
+            choice->addItem(ToQt(name));
+        choice->setCurrentIndex(selected);
+        choice->setEnabled(!names.empty());
+    }
+
+    void AddRoll(const char *text, std::function<void()> clicked) override
+    {
+        m_roll = new QPushButton(QString::fromUtf8(text), m_parent);
+        m_roll->setToolTip(QStringLiteral("Randomize model bodygroup selections"));
+        m_info->addWidget(m_roll, 3, 0, 1, 2, Qt::AlignLeft);
+        connect(m_roll, &QPushButton::clicked, this, std::move(clicked));
+    }
+
+    void SetRollEnabled(bool enabled) override { m_roll->setEnabled(enabled); }
+    void SetSummary(std::string_view text) override { m_summary->setText(ToQt(text)); }
+    void SetBodyInfo(std::string_view text) override { m_bodyInfo->setText(ToQt(text)); }
+
+    mxWindow *m_parent;
+    QGridLayout *m_controls, *m_info;
+    QComboBox *m_choices[3]{};
+    QPushButton *m_roll = nullptr;
+    QLabel *m_summary, *m_bodyInfo;
+    std::optional<ModelPanel> m_panel;
+};
 
 ControlPanel::ControlPanel(mxWindow* parent, ViewportSettings &settings)
     : mxWindow(parent, 0, 0, 0, 0, "Control Panel", mxWindow::Normal),
-      m_materialEditor(settings.materialEdits, settings.materialRevision), m_settings(settings) {
+      m_settings(settings) {
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     auto *frame = new QHBoxLayout;
@@ -120,17 +242,6 @@ ControlPanel::ControlPanel(mxWindow* parent, ViewportSettings &settings)
 
 void ControlPanel::SetupRenderWindow(mxTab* pTab) {
     wRender = AddScrollableTab(this, pTab, "Render");
-    cRenderMode = new mxChoice(wRender, 0, 0, 0, 0, IDC_RENDERMODE);
-    cRenderMode->add("Wireframe");
-    cRenderMode->add("Smoothshaded");
-    cRenderMode->add("Textured");
-    cRenderMode->add("BoneWeights");
-    cRenderMode->add("BadVertexData");
-    cRenderMode->add("UV Chart");
-    cRenderMode->add("Co-LocatedVerts");
-    cRenderMode->select(2);
-    mxToolTip::add(cRenderMode, "Select Render Mode");
-
     auto *grid = new QGridLayout(wRender);
     grid->setAlignment(Qt::AlignTop | Qt::AlignLeft);
     const auto check = [&](int row, int col, const char *label, int id) {
@@ -138,20 +249,11 @@ void ControlPanel::SetupRenderWindow(mxTab* pTab) {
         grid->addWidget(box, row, col);
         return box;
     };
-    grid->addWidget(cRenderMode, 0, 0);
     cbNormalMap = check(1, 0, "Normal Mapping", IDC_NORMALMAP);
-    cbAttachments = check(2, 0, "Attachments (Ctrl-A)", IDC_ATTACHMENTS);
-    cbBones = check(3, 0, "Bones (Ctrl-O)", IDC_BONES);
-    cbNormals = check(4, 0, "Normals (Ctrl-N)", IDC_NORMALS);
-    cbTangentFrame = check(5, 0, "Tangents (Ctrl-T)", IDC_TANGENTFRAME);
-    cbOverlayWireframe = check(6, 0, "Wireframe (Ctrl-W)", IDC_OVERLAY_WIREFRAME);
-    cbSpecular = check(7, 0, "Specular", IDC_SPECULAR);
-    cbSpecular->setChecked(true);
 
     cbGround = check(0, 1, "Ground (Ctrl-G)", IDC_GROUND);
     cbMovement = check(1, 1, "Movement (Ctrl-M)", IDC_MOVEMENT);
     cbBackground = check(2, 1, "Background (Ctrl-B)", IDC_BACKGROUND);
-    cbHitBoxes = check(3, 1, "Hit Boxes (Ctrl-H)", IDC_HITBOXES);
     cbSequenceBoxes = check(4, 1, "Seq. Boxes", IDC_SEQUENCEBOXES);
     cbShadow = check(5, 1, "Shadow (Ctrl-S)", IDC_SHADOW);
     cbSoftwareSkin = check(6, 1, "Software Skin", IDC_SOFTWARESKIN);
@@ -171,7 +273,6 @@ void ControlPanel::SetupRenderWindow(mxTab* pTab) {
     cbEnableHead = check(4, 2, "Head Turn", IDC_HEADTURN);
     cbIllumPosition = check(5, 2, "Illum. Position", IDC_ILLUMPOSITION);
     cbPlaySounds = check(6, 2, "Play Sounds", IDC_PLAYSOUNDS);
-    cbShowOriginAxis = check(7, 2, "Show Origin Axis", IDC_SHOWORIGINAXIS);
 
     auto *inspect = new QGridLayout;
     grid->addLayout(inspect, 0, 3, 9, 1, Qt::AlignTop);
@@ -201,118 +302,80 @@ void ControlPanel::SetupRenderWindow(mxTab* pTab) {
     inspect->addWidget(cbBoneWeightInspectIndex, 4, 0, 1, 2);
     lblBoneWeightInspectValues = new mxLabel(wRender, 0, 0, 0, 0, "");
     inspect->addWidget(lblBoneWeightInspectValues, 5, 0, 1, 2);
-    inspect->addWidget(new mxCheckBox(wRender, 0, 0, 0, 0, "Enable Eye Look", IDC_EYELOOK), 6, 0, 1, 2);
 
-    auto *fov = new QHBoxLayout;
-    fov->addWidget(new mxLabel(wRender, 0, 0, 0, 0, "FOV:"));
-    leFOV = new mxLineEdit(wRender, 0, 0, 0, 0, "65", IDC_RENDER_FOV);
-    fov->addWidget(leFOV);
-    grid->addLayout(fov, 8, 0);
-    auto *axis = new QHBoxLayout;
-    axis->addWidget(new mxLabel(wRender, 0, 0, 0, 0, "Axis Len:"));
-    leOriginAxisLength = new mxSlider(wRender, 0, 0, 0, 0, IDC_ORIGINAXISLENGTH);
-    leOriginAxisLength->setRange(1, 100);
-    leOriginAxisLength->setValue(10);
-    axis->addWidget(leOriginAxisLength, 1);
-    grid->addLayout(axis, 8, 2);
-}
+    struct NativeRenderPanel final : RenderPanelView {
+        NativeRenderPanel(mxWindow *parent, QGridLayout *grid, QGridLayout *inspect)
+            : parent(parent), grid(grid), inspect(inspect) {}
 
-void ControlPanel::SetupSequenceWindow(mxTab* pTab) {
-    auto *wSequence = AddScrollableTab(this, pTab, "Sequence");
-    auto *layout = new QHBoxLayout(wSequence);
-    layout->setContentsMargins(8, 5, 8, 5);
-    auto *sequences = new QGridLayout;
-    auto *pose = new QGridLayout;
-    layout->addLayout(sequences, 3);
-    layout->addLayout(pose, 2);
-    sequences->setAlignment(Qt::AlignTop);
-    pose->setAlignment(Qt::AlignTop);
-    // Match the eight pose rows without shrinking the controls below their native height.
-    sequences->setVerticalSpacing(2);
-    pose->setVerticalSpacing(2);
-    sequences->setColumnStretch(0, 2);
-    sequences->setColumnStretch(1, 1);
-    pose->setColumnMinimumWidth(1, 40); // Leave room to drag the handle at the minimum window width.
-    pose->setColumnStretch(1, 1);
+        void AddWireframeMode(bool wireframe, std::function<void(bool)> changed) override
+        {
+            auto *choice = new QComboBox(parent);
+            choice->addItems({QStringLiteral("Wireframe"), QStringLiteral("Textured")});
+            choice->setCurrentIndex(wireframe ? 0 : 1);
+            choice->setToolTip(QStringLiteral("Select Render Mode"));
+            grid->addWidget(choice, 0, 0);
+            QObject::connect(choice, &QComboBox::activated, choice, [changed = std::move(changed)](int index) {
+                changed(index == 0);
+            });
+        }
 
-    for (int i = 0; i < MAX_SEQUENCES; i++) {
-        cSequence[i] = new mxChoice(wSequence, 0, 0, 0, 0, IDC_SEQUENCE0 + i);
-        FitModelChoice(cSequence[i]);
-        cSequence[i]->setMinimumContentsLength(9);
-        mxToolTip::add(cSequence[i], "Select Sequence");
-        slSequence[i] = new mxSlider(wSequence, 0, 0, 0, 0, IDC_SEQUENCESCALE0 + i);
-        slSequence[i]->setRange(0, 1.0, 100);
-        slSequence[i]->setValue(0.0);
-        rbFrameSelection[i] = new mxRadioButton(wSequence, 0, 0, 0, 0, "", IDC_FRAMESELECTION0 + i, i == 0);
-        leSequenceFilter[i] = new mxLineEdit(wSequence, 0, 0, 0, 0, "", IDC_SEQUENCEFILTER0 + i);
-        leSequenceFilter[i]->setPlaceholderText("Filter");
-        leSequenceFilter[i]->setAccessibleName("Filter sequence");
-        sequences->addWidget(cSequence[i], i, 0);
-        sequences->addWidget(slSequence[i], i, 1);
-        sequences->addWidget(rbFrameSelection[i], i, 2);
-        sequences->addWidget(leSequenceFilter[i], i, 3);
-    }
-    rbFrameSelection[0]->setChecked(true);
+        void AddToggle(RenderToggle id, const char *label, bool checked, std::function<void(bool)> changed) override
+        {
+            constexpr struct { int row, column, action; const char *shortcut; } placement[] = {
+                {2, 0, IDC_ATTACHMENTS, " (Ctrl-A)"},
+                {3, 0, IDC_BONES, " (Ctrl-O)"},
+                {4, 0, IDC_NORMALS, " (Ctrl-N)"},
+                {5, 0, IDC_TANGENTFRAME, " (Ctrl-T)"},
+                {6, 0, IDC_OVERLAY_WIREFRAME, " (Ctrl-W)"},
+                {7, 0, IDC_SPECULAR, ""},
+                {3, 1, IDC_HITBOXES, " (Ctrl-H)"},
+                {7, 2, IDC_SHOWORIGINAXIS, ""},
+                {6, 0, IDC_EYELOOK, ""},
+            };
+            const auto &slot = placement[std::to_underlying(id)];
+            const auto text = std::string(label) + slot.shortcut;
+            auto *box = new mxCheckBox(parent, 0, 0, 0, 0, text.c_str(), slot.action);
+            box->setChecked(checked);
+            QObject::connect(box, &QCheckBox::clicked, box, std::move(changed));
+            if (id == RenderToggle::EyeLook)
+                inspect->addWidget(box, slot.row, slot.column, 1, 2);
+            else
+                grid->addWidget(box, slot.row, slot.column);
+        }
 
-    slSequence[0]->setVisible(false);
-    laGroundSpeed = new mxLabel(wSequence, 0, 0, 0, 0, "");
-    sequences->addWidget(laGroundSpeed, 0, 1);
+        void AddFov(float value, std::function<void(float)> changed) override
+        {
+            auto *row = new QHBoxLayout;
+            row->addWidget(new QLabel(QStringLiteral("FOV:"), parent));
+            auto *field = new QLineEdit(QString::number(value), parent);
+            row->addWidget(field);
+            grid->addLayout(row, 8, 0);
+            QObject::connect(field, &QLineEdit::textEdited, field, [changed = std::move(changed)](const QString &text) {
+                bool ok = false;
+                const float fov = text.toFloat(&ok);
+                if (ok)
+                    changed(fov);
+            });
+        }
 
-    for (int i = 0; i < NUM_POSEPARAMETERS; i++) {
-        cPoseParameter[i] = new mxChoice(wSequence, 0, 0, 0, 0, IDC_POSEPARAMETER + i);
-        FitModelChoice(cPoseParameter[i]);
-        cPoseParameter[i]->setMinimumContentsLength(9);
-        cPoseParameter[i]->setVisible(false);
-        slPoseParameter[i] = new mxSlider(wSequence, 0, 0, 0, 0, IDC_POSEPARAMETER_SCALE + i);
-        slPoseParameter[i]->setRange(0.0, 1.0, 1000);
-        mxToolTip::add(slPoseParameter[i], "Parameter");
-        slPoseParameter[i]->setVisible(false);
-        lePoseParameter[i] = new mxLineEdit(wSequence, 0, 0, 0, 0, "X", IDC_POSEPARAMETER_VALUE + i);
-        lePoseParameter[i]->setVisible(false);
-        pose->addWidget(cPoseParameter[i], i, 0);
-        pose->addWidget(slPoseParameter[i], i, 1);
-        pose->addWidget(lePoseParameter[i], i, 2);
-    }
+        void AddAxisLength(float value, int min, int max, std::function<void(float)> changed) override
+        {
+            auto *row = new QHBoxLayout;
+            row->addWidget(new QLabel(QStringLiteral("Axis Len:"), parent));
+            auto *slider = new mxSlider(parent, 0, 0, 0, 0);
+            slider->setRange(float(min), float(max));
+            slider->setValue(value);
+            row->addWidget(slider, 1);
+            grid->addLayout(row, 8, 2);
+            QObject::connect(slider, &QSlider::valueChanged, slider, [slider, changed = std::move(changed)] {
+                changed(slider->getValue());
+            });
+        }
 
-    auto *timing = new QHBoxLayout;
-    timing->setSpacing(4);
-    slSpeedScale = new mxSlider(wSequence, 0, 0, 0, 0, IDC_SPEEDSCALE);
-    slSpeedScale->setRange(0, 1.0, 100);
-    slSpeedScale->setValue(1.0);
-    mxToolTip::add(slSpeedScale, "Speed Scale");
-    laFPS = new mxLabel(wSequence, 0, 0, 0, 0, "");
-    timing->addWidget(slSpeedScale, 1);
-    timing->addWidget(laFPS);
-    slBlendTime = new mxSlider(wSequence, 0, 0, 0, 0, IDC_BLENDTIME);
-    slBlendTime->setRange(0, 1.0, 100);
-    slBlendTime->setValue(DEFAULT_BLEND_TIME);
-    mxToolTip::add(slBlendTime, "Blend time");
-    laBlendTime = new mxLabel(wSequence, 0, 0, 0, 0, "");
-    laBlendTime->setLabel("%.2f s", slBlendTime->getValue());
-    timing->addWidget(new mxLabel(wSequence, 0, 0, 0, 0, "Blend time:"));
-    timing->addWidget(slBlendTime, 1);
-    timing->addWidget(laBlendTime);
-    sequences->addLayout(timing, MAX_SEQUENCES, 0, 1, 4);
-
-    auto *blend = new QHBoxLayout;
-    blend->setSpacing(4);
-    blend->addWidget(new mxCheckBox(wSequence, 0, 0, 0, 0, "Blend changes", IDC_BLENDSEQUENCECHANGES));
-    blend->addWidget(new mxButton(wSequence, 0, 0, 0, 0, "Blend Now", IDC_BLENDNOW));
-    laBlendAmount = new mxLabel(wSequence, 0, 0, 0, 0, "");
-    blend->addWidget(laBlendAmount);
-    blend->addStretch();
-    sequences->addLayout(blend, MAX_SEQUENCES + 1, 0, 1, 4);
-
-    auto *activity = new QHBoxLayout;
-    activity->setSpacing(4);
-    activity->addWidget(new mxLabel(wSequence, 0, 0, 0, 0, "Modifiers:"));
-    cActivityModifiers = new mxChoice(wSequence, 0, 0, 0, 0, IDC_ACTIVITY_MODIFIERS);
-    FitModelChoice(cActivityModifiers);
-    cActivityModifiers->setMinimumContentsLength(9);
-    cActivityModifiers->setAccessibleName("Activity modifiers");
-    activity->addWidget(cActivityModifiers, 1);
-    activity->addWidget(new mxCheckBox(wSequence, 0, 0, 0, 0, "Animate weapons", IDC_ANIMATEWEAPONS));
-    sequences->addLayout(activity, MAX_SEQUENCES + 2, 0, 1, 4);
+        mxWindow *parent;
+        QGridLayout *grid, *inspect;
+    } native(wRender, grid, inspect);
+    BuildRenderPanel(native, m_settings, [this] { return &m_settings; }, [this] { redraw(); });
 }
 
 void ControlPanel::SetupBodyWindow(mxTab* pTab) {
@@ -326,11 +389,6 @@ void ControlPanel::SetupBodyWindow(mxTab* pTab) {
     layout->addLayout(materials, 2);
     controls->setAlignment(Qt::AlignTop);
     info->setAlignment(Qt::AlignTop);
-    cBodypart = new mxChoice(wBody, 0, 0, 0, 0, IDC_BODYPART);
-    mxToolTip::add(cBodypart, "Choose a bodypart");
-    cSubmodel = new mxChoice(wBody, 0, 0, 0, 0, IDC_SUBMODEL);
-    mxToolTip::add(cSubmodel, "Choose a submodel of current bodypart");
-
     cBodyGroupPreset = new mxChoice(wBody, 0, 0, 0, 0, IDC_BODYGROUPPRESET);
     mxToolTip::add(cBodyGroupPreset, "Choose a bodygroup preset");
 
@@ -339,10 +397,6 @@ void ControlPanel::SetupBodyWindow(mxTab* pTab) {
     slController = new mxSlider(wBody, 0, 0, 0, 0, IDC_CONTROLLERVALUE);
     slController->setRange(0, 255);
     mxToolTip::add(slController, "Change current bone controller value");
-    lModelInfo1 = new mxLabel(wBody, 0, 0, 0, 0, "No Model.");
-    lModelInfo2 = new mxLabel(wBody, 0, 0, 0, 0, "");
-    cSkin = new mxChoice(wBody, 0, 0, 0, 0, IDC_SKINS);
-    mxToolTip::add(cSkin, "Choose a skin family");
     cMaterials = new mxChoice(wBody, 0, 0, 0, 0, IDC_MATERIALS);
     mxToolTip::add(cMaterials, "Select material for UV Chart view");
 
@@ -360,13 +414,11 @@ void ControlPanel::SetupBodyWindow(mxTab* pTab) {
     mxToolTip::add(cLODChoice, "Select model LOD to render");
     leLODSwitch = new mxLineEdit(wBody, 0, 0, 0, 0, "", IDC_LODSWITCH);
     lLODMetric = new mxLabel(wBody, 0, 0, 0, 0, "");
-    for (auto *choice : {cBodypart, cSubmodel, cController, cSkin, cBodyGroupPreset, cLODChoice, cMaterials})
+    for (auto *choice : {cController, cBodyGroupPreset, cLODChoice, cMaterials})
         FitModelChoice(choice);
-    controls->addWidget(cBodypart, 0, 0);
-    controls->addWidget(cSubmodel, 0, 1);
+    m_modelPanel = new QtModelPanel(wBody, controls, info, [this] { redraw(); });
     controls->addWidget(cController, 1, 0);
     controls->addWidget(slController, 1, 1);
-    controls->addWidget(cSkin, 2, 0);
     controls->addWidget(cBodyGroupPreset, 2, 1);
     controls->addWidget(cbAutoLOD, 3, 0);
     controls->addWidget(cLODChoice, 3, 1);
@@ -376,8 +428,6 @@ void ControlPanel::SetupBodyWindow(mxTab* pTab) {
     controls->addWidget(lLODMetric, 5, 1);
     controls->addWidget(new mxLabel(wBody, 0, 0, 0, 0, "Materials used:"), 6, 0, 1, 2);
     controls->addWidget(cMaterials, 7, 0, 1, 2);
-    info->addWidget(lModelInfo1, 0, 0, Qt::AlignTop);
-    info->addWidget(lModelInfo2, 0, 1, Qt::AlignTop);
     info->addWidget(lModelInfo3, 1, 0, 1, 2);
     info->addWidget(lModelInfo4, 2, 0, 1, 2);
 
@@ -397,43 +447,11 @@ void ControlPanel::SetupBodyWindow(mxTab* pTab) {
     mxToolTip::add(cShaderUsed, "Shader Used");
 
     materials->addWidget(cShaderUsed, 1, 1);
-    m_bRandomizeWeaponModuleSlots = new mxButton(wBody, 0, 0, 0, 0, "Roll bodygroups", IDC_ROLL_BODYGROUPS);
-    info->addWidget(m_bRandomizeWeaponModuleSlots, 3, 0, 1, 2, Qt::AlignLeft);
-    mxToolTip::add(m_bRandomizeWeaponModuleSlots, "Randomize model bodygroup selections");
 }
 
 void ControlPanel::SetupFlexWindow(mxTab* pTab) {
-    auto *wFlex = AddScrollableTab(this, pTab, "Flex");
-    auto *layout = new QVBoxLayout(wFlex);
-    auto *grid = new QGridLayout;
-    layout->addLayout(grid);
-    constexpr int rows = 8;
-    for (int i = 0; i < NUM_FLEX_SLIDERS; ++i) {
-        const int column = 2 * (i / rows);
-        lFlex[i] = new mxLabel(wFlex, 0, 0, 0, 0, "");
-        slFlexScale[i] = new mxSlider(wFlex, 0, 0, 0, 0, IDC_FLEXSCALE + i);
-        grid->addWidget(lFlex[i], i % rows, column, Qt::AlignVCenter);
-        grid->addWidget(slFlexScale[i], i % rows, column + 1);
-        grid->setColumnStretch(column + 1, 1);
-        slFlexScale[i]->setRange(0, 1.0);
-        slFlexScale[i]->setValue(0);
-        mxToolTip::add(slFlexScale[i], "Flex Scale");
-    }
-
-    auto *pager = new QHBoxLayout;
-    pager->addWidget(new mxButton(wFlex, 0, 0, 0, 0, "Reset", IDC_FLEXDEFAULTS));
-    pager->addWidget(new mxButton(wFlex, 0, 0, 0, 0, "Random", IDC_FLEXRANDOM));
-    pager->addWidget(new mxButton(wFlex, 0, 0, 0, 0, "Zero", IDC_FLEXZERO));
-    pager->addWidget(new mxButton(wFlex, 0, 0, 0, 0, "One", IDC_FLEXONE));
-    bFlexPrev = new mxButton(wFlex, 0, 0, 0, 0, "<", IDC_FLEXPREV);
-    lFlexPage = new mxLabel(wFlex, 0, 0, 0, 0, "");
-    bFlexNext = new mxButton(wFlex, 0, 0, 0, 0, ">", IDC_FLEXNEXT);
-    pager->addWidget(bFlexPrev);
-    pager->addWidget(lFlexPage);
-    pager->addWidget(bFlexNext);
-    pager->addStretch();
-    layout->addLayout(pager);
-    layout->addStretch();
+    m_flexPanel = new QtFlexPanel(this, [this] { redraw(); });
+    AddScrollableTab(pTab, m_flexPanel, "Flex");
 }
 
 void ControlPanel::SetupPhysicsWindow(mxTab* pTab) {
@@ -638,128 +656,187 @@ void ControlPanel::SetupSoftbodyWindow(mxTab* pTab) {
     layout->addLayout(display, 1, 2, 5, 1);
 }
 
-void ControlPanel::SetupIKRuleWindow(mxTab* pTab) {
-    auto *wIKRule = AddScrollableTab(this, pTab, "IKRule");
+class QtQcForm final : public QWidget, public QcFormView {
+public:
+    explicit QtQcForm(QWidget *parent) : QWidget(parent) { m_grid->setAlignment(Qt::AlignTop); }
 
-    auto *chain = new mxLabel(wIKRule, 0, 0, 0, 0, "Chain:");
-    cIKChain = new mxChoice(wIKRule, 0, 0, 0, 0, IDC_IKRULE_CHAIN);
-    cIKChain->add("lfoot");
-    cIKChain->add("rfoot");
-    cIKChain->add("lhand");
-    cIKChain->add("rhand");
-    cIKChain->select(0);
-    mxToolTip::add(cIKChain, "Select IK Chain");
+    TextField AddText(QcCell cell, const char *label, const char *initial, Text changed) override
+    {
+        auto *row = Row(cell, label);
+        auto *field = new QLineEdit(QString::fromUtf8(initial), row);
+        row->layout()->addWidget(field);
+        field->setReadOnly(!changed);
+        if (changed)
+            connect(field, &QLineEdit::textEdited, row, [changed = std::move(changed)](const QString &value) {
+                changed(FromQt(value));
+            });
+        return {[field](std::string_view text) {
+                    const auto value = ToQt(text);
+                    if (field->text() != value)
+                        field->setText(value);
+                },
+                [row](bool shown) { row->setVisible(shown); }};
+    }
 
-    auto *type = new mxLabel(wIKRule, 0, 0, 0, 0, "Type:");
-    cIKType = new mxChoice(wIKRule, 0, 0, 0, 0, IDC_IKRULE_CHOICE);
-    cIKType->add("footstep");
-    cIKType->add("touch");
-    cIKType->add("release");
-    cIKType->add("attachment");
-    cIKType->add("unlatch");
-    cIKType->select(0);
-    mxToolTip::add(cIKType, "Select IK Type");
+    ChoiceField AddChoice(QcCell cell, const char *label, std::function<void(int)> changed) override
+    {
+        auto *row = Row(cell, label);
+        auto *choice = new QComboBox(row);
+        choice->setMinimumContentsLength(12);
+        choice->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        row->layout()->addWidget(choice);
+        connect(choice, &QComboBox::activated, row, std::move(changed));
+        return {[choice](const std::vector<std::string> &names) {
+                    choice->clear();
+                    for (const auto &name : names)
+                        choice->addItem(ToQt(name));
+                    choice->setCurrentIndex(names.empty() ? -1 : 0);
+                },
+                [row](bool shown) { row->setVisible(shown); },
+                [choice](int selected) { choice->setCurrentIndex(selected); }};
+    }
 
-    lIKTouch = new mxLabel(wIKRule, 0, 0, 0, 0, "Bone:");
-    cIKTouch = new mxChoice(wIKRule, 0, 0, 0, 0, IDC_IKRULE_TOUCH);
-    PopulateBoneList(cIKTouch, {});
-    mxToolTip::add(cIKTouch, "Select Touched Bone");
+    CheckField AddCheck(QcCell cell, const char *label, std::function<void(bool)> changed) override
+    {
+        auto *box = new QCheckBox(QString::fromUtf8(label), this);
+        connect(box, &QCheckBox::clicked, box, std::move(changed));
+        m_grid->addWidget(box, cell.row, cell.column, 1, cell.span);
+        return {[box](bool checked) { box->setChecked(checked); },
+                [box](bool shown) { box->setVisible(shown); }};
+    }
 
-    lIKAttachment = new mxLabel(wIKRule, 0, 0, 0, 0, "Attachment:");
-    leIKAttachment = new mxLineEdit(wIKRule, 0, 0, 0, 0, "", IDC_IKRULE_ATTACHMENT);
+    ButtonField AddButton(QcCell cell, const char *label, std::function<void()> clicked) override
+    {
+        auto *button = new QPushButton(QString::fromUtf8(label), this);
+        connect(button, &QPushButton::clicked, button, std::move(clicked));
+        m_grid->addWidget(button, cell.row, cell.column, 1, cell.span);
+        return {[button](std::string_view text) {
+                    const auto value = ToQt(text);
+                    if (button->text() != value)
+                        button->setText(value);
+                }, [button](bool enabled) { button->setEnabled(enabled); }};
+    }
 
-    cbIKRangeToggle = new mxCheckBox(wIKRule, 0, 0, 0, 0, "Range", IDC_IKRULE_RANGE_TOGGLE);
-    mxToolTip::add(cbIKRangeToggle, "Toggle range option");
-    auto *start = new mxButton(wIKRule, 0, 0, 0, 0, "start", IDC_IKRULE_RANGE_START_NOW);
-    leIKRangeStart = new mxLineEdit2(wIKRule, 0, 0, 0, 0, "..", IDC_IKRULE_RANGE_START);
-    auto *peak = new mxButton(wIKRule, 0, 0, 0, 0, "peak", IDC_IKRULE_RANGE_PEAK_NOW);
-    leIKRangePeak = new mxLineEdit2(wIKRule, 0, 0, 0, 0, "..", IDC_IKRULE_RANGE_PEAK);
-    auto *tail = new mxButton(wIKRule, 0, 0, 0, 0, "tail", IDC_IKRULE_RANGE_TAIL_NOW);
-    leIKRangeTail = new mxLineEdit2(wIKRule, 0, 0, 0, 0, "..", IDC_IKRULE_RANGE_TAIL);
-    auto *end = new mxButton(wIKRule, 0, 0, 0, 0, "end", IDC_IKRULE_RANGE_END_NOW);
-    leIKRangeEnd = new mxLineEdit2(wIKRule, 0, 0, 0, 0, "..", IDC_IKRULE_RANGE_END);
+    SliderField AddSlider(QcCell cell, const char *label, int steps, std::function<void(float)> changed) override
+    {
+        auto *row = Row(cell, label);
+        auto *slider = new QSlider(Qt::Horizontal, row);
+        slider->setRange(0, steps);
+        row->layout()->addWidget(slider);
+        connect(slider, &QSlider::valueChanged, row, [steps, changed = std::move(changed)](int value) {
+            changed(float(value) / steps);
+        });
+        return {[slider, steps](float value) {
+                    const QSignalBlocker blocked(slider);
+                    slider->setValue(qRound(value * steps));
+                }, [row](bool shown) { row->setVisible(shown); }};
+    }
 
-    cbIKContactToggle = new mxCheckBox(wIKRule, 0, 0, 0, 0, "Contact", IDC_IKRULE_CONTACT_TOGGLE);
-    mxToolTip::add(cbIKContactToggle, "Toggle contact option");
-    auto *frame = new mxButton(wIKRule, 0, 0, 0, 0, "frame", IDC_IKRULE_CONTACT_FRAME_NOW);
-    leIKContactFrame = new mxLineEdit2(wIKRule, 0, 0, 0, 0, "", IDC_IKRULE_CONTACT_FRAME);
+    Text AddLabel(QcCell cell) override
+    {
+        auto *label = new QLabel(this);
+        label->setTextFormat(Qt::PlainText);
+        label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        m_grid->addWidget(label, cell.row, cell.column, 1, cell.span);
+        return [label](std::string_view text) { label->setText(ToQt(text)); };
+    }
 
-    auto *transform = new mxLabel(wIKRule, 0, 0, 0, 0, "Transform using:");
-    cIKUsing = new mxChoice(wIKRule, 0, 0, 0, 0, IDC_IKRULE_USING);
-    cIKUsing->add("neither");
-    cIKUsing->add("source");
-    cIKUsing->add("sequence");
-    cIKUsing->select(0);
-    mxToolTip::add(cIKUsing, "Choose Transform To Use");
+    ListField AddList(QcCell cell, std::function<void(int)> changed) override
+    {
+        auto *list = new QListWidget(this);
+        list->setMinimumSize(110, 94);
+        m_grid->addWidget(list, cell.row, cell.column, cell.height, cell.span);
+        connect(list, &QListWidget::currentRowChanged, list, std::move(changed));
+        return {[list](const std::vector<std::string> &names) {
+                    const QSignalBlocker blocked(list);
+                    while (size_t(list->count()) > names.size())
+                        delete list->takeItem(list->count() - 1);
+                    for (int i = 0; i < std::ssize(names); ++i) {
+                        const auto text = ToQt(names[i]);
+                        if (auto *item = list->item(i)) {
+                            if (item->text() != text)
+                                item->setText(text);
+                        } else {
+                            list->addItem(text);
+                        }
+                    }
+                },
+                [list](int selected) {
+                    const QSignalBlocker blocked(list);
+                    if (list->currentRow() != selected)
+                        list->setCurrentRow(selected);
+                }, [list](int row, std::string_view name) {
+                    auto *item = list->item(row);
+                    const auto text = ToQt(name);
+                    if (item && item->text() != text)
+                        item->setText(text);
+                }};
+    }
 
-    auto *qc = new mxLabel(wIKRule, 0, 0, 0, 0, "QC String:");
-    leIKQCString = new mxLineEdit2(wIKRule, 0, 0, 0, 0, "", IDC_IKRULE_QC_STRING);
+    NumberField AddNumber(QcCell cell, std::function<void(float)> changed) override
+    {
+        auto *spin = new QDoubleSpinBox(this);
+        spin->setRange(-100000, 100000);
+        spin->setDecimals(3);
+        m_grid->addWidget(spin, cell.row, cell.column, 1, cell.span);
+        connect(spin, &QDoubleSpinBox::valueChanged, spin, [changed = std::move(changed)](double value) {
+            changed(float(value));
+        });
+        return {[spin](float value, float step) {
+                    const QSignalBlocker blocked(spin);
+                    spin->setSingleStep(step);
+                    spin->setValue(value);
+                }, [spin](bool shown) { spin->setVisible(shown); }};
+    }
 
-    FitModelChoice(cIKTouch);
-    auto *layout = new QGridLayout(wIKRule);
-    layout->setAlignment(Qt::AlignTop);
-    auto *target = new QHBoxLayout;
-    target->addWidget(chain);
-    target->addWidget(cIKChain);
-    target->addWidget(type);
-    target->addWidget(cIKType);
-    target->addWidget(lIKTouch);
-    target->addWidget(cIKTouch, 1);
-    target->addWidget(lIKAttachment);
-    target->addWidget(leIKAttachment, 1);
-    target->addStretch();
-    layout->addLayout(target, 0, 0, 1, 5);
+    std::optional<IkRulePanel> ik;
+    std::optional<SequencePanel> sequence;
+    std::optional<MaterialPanel> materials;
 
-    layout->addWidget(cbIKRangeToggle, 1, 0);
-    layout->addWidget(start, 1, 1);
-    layout->addWidget(leIKRangeStart, 1, 2);
-    layout->addWidget(peak, 1, 3);
-    layout->addWidget(leIKRangePeak, 1, 4);
-    layout->addWidget(tail, 2, 1);
-    layout->addWidget(leIKRangeTail, 2, 2);
-    layout->addWidget(end, 2, 3);
-    layout->addWidget(leIKRangeEnd, 2, 4);
-    layout->addWidget(cbIKContactToggle, 3, 0);
-    layout->addWidget(frame, 3, 1);
-    layout->addWidget(leIKContactFrame, 3, 2);
-    layout->addWidget(transform, 4, 0);
-    layout->addWidget(cIKUsing, 4, 1, 1, 2);
-    layout->addWidget(qc, 5, 0);
-    layout->addWidget(leIKQCString, 5, 1, 1, 4);
+private:
+    QWidget *Row(QcCell cell, const char *label)
+    {
+        auto *row = new QWidget(this);
+        auto *layout = new QHBoxLayout(row);
+        layout->setContentsMargins(0, 0, 0, 0);
+        if (*label)
+            layout->addWidget(new QLabel(QString::fromUtf8(label), row));
+        m_grid->addWidget(row, cell.row, cell.column, 1, cell.span);
+        return row;
+    }
 
-    UpdateIKRuleWindow();
+    QGridLayout *m_grid = new QGridLayout(this);
+};
+
+void ControlPanel::SetupSequenceWindow(mxTab *tabs) {
+    m_sequencePanel = new QtQcForm(this);
+    m_sequencePanel->sequence.emplace(*m_sequencePanel, [this, previous = -1.f](int maxFrame, float current) mutable {
+        const int maximum = std::max(1, maxFrame);
+        if (slForceFrame->getMaxValue() != maximum) {
+            slForceFrame->setRange(0, maximum, maximum);
+            previous = -1.f;
+        }
+        if (slForceFrame->isEnabled() != (maxFrame > 0))
+            slForceFrame->setEnabled(maxFrame > 0);
+        if (previous != current) {
+            previous = current;
+            slForceFrame->setValue(current);
+            lForcedFrame->setLabel("%3.1f", current);
+        }
+    }, [this] { redraw(); });
+    AddScrollableTab(tabs, m_sequencePanel, "Sequence");
 }
 
-void ControlPanel::SetupEventWindow(mxTab* pTab) {
-    auto *wEvents = AddScrollableTab(this, pTab, "Events");
+void ControlPanel::SetupIKRuleWindow(mxTab *tabs) {
+    m_ikRule = new QtQcForm(this);
+    m_ikRule->ik.emplace(*m_ikRule, [this] { return m_sequencePanel->sequence->CurrentFrame(); });
+    AddScrollableTab(tabs, m_ikRule, "IKRule");
+}
 
-    auto *sound = new mxLabel(wEvents, 0, 0, 0, 0, "Sound:");
-    mxButton* bSoundFrameNow = new mxButton(wEvents, 0, 0, 0, 0, "frame", IDC_EVENT_SOUND_FRAME_NOW);
-    mxToolTip::add(bSoundFrameNow, "Set sound start at the current frame");
-    leEventSoundFrame = new mxLineEdit2(wEvents, 0, 0, 0, 0, "0", IDC_EVENT_SOUND_FRAME);
-    lbEventSoundName = new mxListBox(wEvents, 0, 0, 0, 0, IDC_EVENT_SOUND_NAME);
-    mxToolTip::add(lbEventSoundName, "Select Sound Name"); // no soundemitter scripts yet: list stays empty
-
-    auto *qc = new mxLabel(wEvents, 0, 0, 0, 0, "QC String:");
-    leEventQCString = new mxLineEdit2(wEvents, 0, 0, 0, 0, "", IDC_EVENT_QC_STRING);
-    BuildEventQCString();
-
-    lEventSequence = new mxLabel(wEvents, 0, 0, 0, 0, "");
-    lbEventHistory = new mxListBox(wEvents, 0, 0, 0, 0);
-
-    auto *layout = new QGridLayout(wEvents);
-    auto *frame = new QHBoxLayout;
-    frame->addWidget(sound);
-    frame->addWidget(bSoundFrameNow);
-    frame->addWidget(leEventSoundFrame);
-    layout->addLayout(frame, 0, 0);
-    layout->addWidget(lEventSequence, 0, 1);
-    layout->addWidget(lbEventSoundName, 1, 0);
-    layout->addWidget(lbEventHistory, 1, 1);
-    auto *output = new QHBoxLayout;
-    output->addWidget(qc);
-    output->addWidget(leEventQCString, 1);
-    layout->addLayout(output, 2, 0, 1, 2);
+void ControlPanel::SetupEventWindow(mxTab *tabs) {
+    auto *events = new QtQcForm(this);
+    BuildEventPanel(*events, [this] { return m_sequencePanel->sequence->CurrentFrame(); });
+    AddScrollableTab(tabs, events, "Events");
 }
 
 void ControlPanel::SetupBoneControlWindow(mxTab* pTab) {
@@ -780,167 +857,26 @@ void ControlPanel::SetupAttachmentsWindow(mxTab* pTab) {
     m_pAttachmentsWindow->Init();
 }
 
-void ControlPanel::SetupMatVarWindow(mxTab* pTab) {
-    auto *wMatVars = AddScrollableTab(this, pTab, "Materials");
-
-    auto *names = new mxLabel(wMatVars, 0, 0, 0, 0, "Materials:");
-    cMaterialList = new mxListBox(wMatVars, 0, 0, 0, 0, IDC_MATERIALVARMATS);
-    cMaterialList->add("None");
-    cMaterialList->select(1);
-    mxToolTip::add(cMaterialList, "Materials (VMT files) this model has loaded");
-
-    auto *parameters = new mxLabel(wMatVars, 0, 0, 0, 0, "Material Parameters:");
-    cMaterialParamList = new mxListBox(wMatVars, 0, 0, 0, 0, IDC_MATERIALVARPARAMS);
-    cMaterialParamList->add("None");
-    cMaterialParamList->select(1);
-    mxToolTip::add(cMaterialParamList, "Material parameters of this material");
-
-    lMaterialParamType = new mxLabel(wMatVars, 0, 0, 0, 0, "Type:");
-    cMaterialParamType = new mxChoice(wMatVars, 0, 0, 0, 0, IDC_MATVARTYPE);
-    cMaterialNewParamType = new mxChoice(wMatVars, 0, 0, 0, 0);
-    for (const char *type: {"Text", "Scalar", "Bool", "Vec2", "Vec3", "Color", "Transform"}) {
-        cMaterialParamType->add(type);
-        cMaterialNewParamType->add(type);
-    }
-    cMaterialNewParamType->select(int(MaterialParamType::Scalar));
-    mxToolTip::add(cMaterialParamType, "How the selected parameter is edited; the VMT stores the text either way");
-    cbMaterialParamBool = new mxCheckBox(wMatVars, 0, 0, 0, 0, "Enabled", IDC_MATVARBOOL);
-    leMaterialParamText = new mxLineEdit2(wMatVars, 0, 0, 0, 0, "", IDC_MATVAREDIT);
-    leMaterialParamText->setVisible(false);
-
-    const auto matrixSlider = [&](mxLabel*&label, mxSlider*&slider, const char* text, float min, float max,
-                                  float value) {
-        label = new mxLabel(wMatVars, 0, 0, 0, 0, text);
-        slider = new mxSlider(wMatVars, 0, 0, 0, 0, IDC_MATVARSLIDERMATRIX);
-        slider->setRange(min, max);
-        slider->setSteps(1, 1);
-        slider->setValue(value);
-        label->setVisible(false);
-        slider->setVisible(false);
-    };
-    matrixSlider(lblMatrixRotation, slMaterialParamMatrixSliderRotation, "Rotation:", -180.0, 180.0, 0.0);
-    matrixSlider(lblMatrixScaleX, slMaterialParamMatrixSliderScaleX, "Scale X:", -5.0, 5.0, 1.0);
-    matrixSlider(lblMatrixScaleY, slMaterialParamMatrixSliderScaleY, "Scale Y:", -5.0, 5.0, 1.0);
-    matrixSlider(lblMatrixTranslateX, slMaterialParamMatrixSliderTranslateX, "Translate X:", -2.0, 2.0, 0.0);
-    matrixSlider(lblMatrixTranslateY, slMaterialParamMatrixSliderTranslateY, "Translate Y:", -2.0, 2.0, 0.0);
-
-    bMaterialParamColor = new mxButton(wMatVars, 0, 0, 0, 0, "Pick…", IDC_MATVARCOLORPICKER);
-    mxToolTip::add(bMaterialParamColor, "Pick the colour with a live preview; Cancel restores it");
-
-    slMaterialParamFloat = new mxSlider(wMatVars, 0, 0, 0, 0, IDC_MATVARSLIDERFLOAT);
-    slMaterialParamFloat->setRange(-1.0, 1.0);
-    slMaterialParamFloat->setValue(0.0);
-    slMaterialParamFloat->setVisible(false);
-
-    cbMaterialParamMultiEdit = new mxCheckBox(wMatVars, 0, 0, 0, 0, "Apply edits to all materials", 0);
-    mxToolTip::add(cbMaterialParamMultiEdit, "Edit, add, remove and revert parameters in every loaded material at once");
-    QObject::connect(cbMaterialParamMultiEdit, &QCheckBox::toggled, this, [this] { UpdateMaterialParamRows(); });
-
-    bMaterialParamLoad = new mxButton(wMatVars, 0, 0, 0, 0, "Replace VMT", IDC_MATVARLOAD);
-    mxToolTip::add(bMaterialParamLoad, "Temporarily replace this material with a custom set of VMT parameters.");
-    bMaterialParamLoad->setVisible(false);
-
-    bMaterialParamCopyToClipboard = new mxButton(wMatVars, 0, 0, 0, 0, "Copy to clipboard",
-                                                 IDC_MATVARCOPYTOCLIPBOARD);
-    mxToolTip::add(bMaterialParamCopyToClipboard, "Copy the VMT text with the unsaved edits");
-
-    leMaterialParamName = new mxLineEdit(wMatVars, 0, 0, 0, 0, "");
-    leMaterialParamName->setPlaceholderText(QStringLiteral("$parameter"));
-    bMaterialParamAdd = new mxButton(wMatVars, 0, 0, 0, 0, "Add", IDC_MATVARADD);
-    mxToolTip::add(bMaterialParamAdd, "Add (or select) a VMT parameter of the chosen type");
-    bMaterialParamRemove = new mxButton(wMatVars, 0, 0, 0, 0, "Remove", IDC_MATVARREMOVE);
-    bMaterialRevert = new mxButton(wMatVars, 0, 0, 0, 0, "Revert", IDC_MATVARREVERT);
-    mxToolTip::add(bMaterialRevert, "Discard the unsaved edits of this material");
-    bMaterialSync = new mxButton(wMatVars, 0, 0, 0, 0, "Sync to disk", IDC_MATVARSYNC);
-    mxToolTip::add(bMaterialSync, "Write every material's unsaved edits into its VMT file");
-    QObject::connect(leMaterialParamName, &QLineEdit::returnPressed, bMaterialParamAdd, &QPushButton::click);
-    leMaterialParamFilter = new QLineEdit(wMatVars);
-    leMaterialParamFilter->setPlaceholderText(QStringLiteral("Filter parameters"));
-    leMaterialParamFilter->setClearButtonEnabled(true);
-    QObject::connect(leMaterialParamFilter, &QLineEdit::textChanged, this, [this] { UpdateMaterialParamRows(); });
-    wMaterialParamComponents = new QWidget(wMatVars);
-    auto *components = new QHBoxLayout(wMaterialParamComponents);
-    components->setContentsMargins(0, 0, 0, 0);
-    for (auto *&spin: sbMaterialParamComponents) {
-        spin = new QDoubleSpinBox(wMaterialParamComponents);
-        spin->setRange(-100000, 100000);
-        spin->setDecimals(3);
-        components->addWidget(spin, 1);
-        QObject::connect(spin, &QDoubleSpinBox::valueChanged, this, [this] {
-            const auto key = SelectedParam();
-            const int material = SelectedMaterial();
-            if (key.empty() || material < 0)
-                return;
-            const bool bytes = IsVmtByteVector(m_materialEditor.Value(material, key).value_or(std::string()));
-            std::vector<float> parts;
-            for (int i = 0; i < (m_materialEditor.Type(material, key) == MaterialParamType::Vec2 ? 2 : 3); ++i)
-                parts.push_back(float(sbMaterialParamComponents[i]->value()));
-            const auto value = FormatVmtVector(parts, bytes);
-            SetMaterialParam(TargetMaterials(), key, value);
-            // Not ShowMaterialParamEditor: resetting the spin boxes would fight the typing.
-            leMaterialParamText->setText(value.c_str());
-            bMaterialParamColor->setIcon(Swatch(value));
-        });
-    }
-    components->addWidget(bMaterialParamColor);
-    lMaterialStatus = new mxLabel(wMatVars, 0, 0, 0, 0, "");
-    lMaterialStatus->setWordWrap(true);
-    lMaterialStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
+void ControlPanel::SetupMatVarWindow(mxTab *tabs) {
+    m_materialsPanel = new QtQcForm(this);
+    m_materialsPanel->materials.emplace(*m_materialsPanel, MaterialPanel::Services{
+        .redraw = [this] { redraw(); },
+        .copy = [](std::string_view text) { QGuiApplication::clipboard()->setText(ToQt(text)); },
+        .error = [this](std::string_view text) {
+            QMessageBox::critical(this, QStringLiteral("Sync materials"), ToQt(text));
+        },
+        .pickColor = [this](RenderColor initial, const std::function<void(RenderColor)> &preview) {
+            QColorDialog picker(ToQt(initial), this);
+            connect(&picker, &QColorDialog::currentColorChanged, &picker, [&](const QColor &color) {
+                preview(FromQt(color));
+            });
+            return picker.exec() == QDialog::Accepted;
+        },
+    });
     m_settings.reportMaterial = [this](int index, std::string_view error, const std::vector<std::string> &ignored) {
-        m_materialEditor.ReportBuild(index, error, ignored);
-        if (index >= 0 && index == SelectedMaterial())
-            UpdateMaterialParamRows();
+        m_materialsPanel->materials->ReportBuild(index, error, ignored);
     };
-
-    // Left: materials; middle: their parameters and adding one; right: the selected parameter's editor and saving.
-    auto *layout = new QGridLayout(wMatVars);
-    layout->setColumnStretch(0, 2);
-    layout->setColumnStretch(1, 3);
-    layout->setColumnStretch(2, 4);
-    layout->addWidget(names, 0, 0);
-    layout->addWidget(parameters, 0, 1);
-    layout->addWidget(cMaterialList, 1, 0, 3, 1);
-    layout->addWidget(leMaterialParamFilter, 1, 1);
-    layout->addWidget(cMaterialParamList, 2, 1);
-    layout->setRowStretch(2, 1);
-    auto *add = new QHBoxLayout;
-    add->addWidget(leMaterialParamName, 1);
-    add->addWidget(cMaterialNewParamType);
-    add->addWidget(bMaterialParamAdd);
-    layout->addLayout(add, 3, 1);
-
-    auto *parameter = new QGroupBox(QStringLiteral("Selected parameter"), wMatVars);
-    m_materialParamForm = new QFormLayout(parameter);
-    auto *typeRow = new QWidget(parameter);
-    auto *type = new QHBoxLayout(typeRow);
-    type->setContentsMargins(0, 0, 0, 0);
-    type->addWidget(cMaterialParamType, 1);
-    type->addWidget(bMaterialParamRemove);
-    m_materialParamForm->addRow(lMaterialParamType, typeRow);
-    m_materialParamForm->addRow(QStringLiteral("Value:"), leMaterialParamText);
-    m_materialParamForm->addRow(QString(), cbMaterialParamBool);
-    m_materialParamForm->addRow(QStringLiteral("Amount:"), slMaterialParamFloat);
-    m_materialParamForm->addRow(QStringLiteral("Components:"), wMaterialParamComponents);
-    for (const auto &[label, slider]: {std::pair{lblMatrixRotation, slMaterialParamMatrixSliderRotation},
-                                       std::pair{lblMatrixScaleX, slMaterialParamMatrixSliderScaleX},
-                                       std::pair{lblMatrixScaleY, slMaterialParamMatrixSliderScaleY},
-                                       std::pair{lblMatrixTranslateX, slMaterialParamMatrixSliderTranslateX},
-                                       std::pair{lblMatrixTranslateY, slMaterialParamMatrixSliderTranslateY}})
-        m_materialParamForm->addRow(label, slider);
-    auto *editor = new QVBoxLayout;
-    editor->addWidget(parameter);
-    editor->addWidget(lMaterialStatus);
-    editor->addStretch();
-    layout->addLayout(editor, 0, 2, 3, 1);
-
-    auto *buttons = new QHBoxLayout;
-    buttons->addWidget(cbMaterialParamMultiEdit);
-    buttons->addStretch();
-    buttons->addWidget(bMaterialRevert);
-    buttons->addWidget(bMaterialParamLoad);
-    buttons->addWidget(bMaterialParamCopyToClipboard);
-    buttons->addWidget(bMaterialSync);
-    layout->addLayout(buttons, 3, 2);
+    AddScrollableTab(tabs, m_materialsPanel, "Materials");
 }
 
 void ControlPanel::SetupSubmodelWindow(mxTab* pTab) {
@@ -1051,41 +987,6 @@ void ControlPanel::SetupCompileWindow(mxTab* pTab) {
     layout->addWidget(lblCompileWarningOrError, 3, 0, 1, 2);
 }
 
-void ControlPanel::BuildEventQCString() {
-    leEventQCString->setText(BuildEventSoundQC(leEventSoundFrame->getLabel(),
-                                               lbEventSoundName->getItemText(lbEventSoundName->getSelectedIndex())).c_str());
-}
-
-void ControlPanel::BuildIKRuleQCString() {
-    IkRuleQC rule;
-    rule.chain = cIKChain->getLabel();
-    rule.type = cIKType->getLabel();
-    if (cIKTouch->getSelectedIndex() > 0)
-        rule.touchBone = cIKTouch->getLabel();
-    rule.attachment = leIKAttachment->getLabel();
-    rule.range = cbIKRangeToggle->isChecked();
-    rule.rangeStart = leIKRangeStart->getLabel();
-    rule.rangePeak = leIKRangePeak->getLabel();
-    rule.rangeTail = leIKRangeTail->getLabel();
-    rule.rangeEnd = leIKRangeEnd->getLabel();
-    rule.contact = cbIKContactToggle->isChecked();
-    rule.contactFrame = leIKContactFrame->getLabel();
-    rule.usingTransform = cIKUsing->getSelectedIndex();
-    leIKQCString->setText(BuildIkRuleQC(rule).c_str());
-}
-
-void ControlPanel::UpdateIKRuleWindow() {
-    const std::string type = cIKType->getLabel();
-    const bool bIsTouch = type == "touch";
-    const bool bIsAttachment = type == "attachment";
-
-    lIKTouch->setVisible(bIsTouch);
-    cIKTouch->setVisible(bIsTouch);
-    lIKAttachment->setVisible(bIsAttachment);
-    leIKAttachment->setVisible(bIsAttachment);
-
-    BuildIKRuleQCString();
-}
 
 void ControlPanel::redraw() {
     if (m_viewport)
@@ -1102,20 +1003,7 @@ void ControlPanel::toggle(int id) {
 
 void ControlPanel::OnLoadModel(const MdlMesh &mesh, const QString &path) {
     const auto &info = mesh.info;
-    lModelInfo1->setLabel("%s", FormatModelInfo(mesh).c_str());
-    m_info = info;
-    m_materialCount = int(mesh.textures.size());
-    UpdateBodyInfo();
-
-    cBodypart->removeAll();
-    for (const auto &part: info.bodyParts)
-        cBodypart->add(part.c_str());
-    cBodypart->select(0);
-    SetBodypart(0);
-    cSkin->removeAll();
-    for (int i = 0; i < info.skinFamilies; ++i)
-        cSkin->add(("Skin " + std::to_string(i + 1)).c_str());
-    cSkin->select(0);
+    m_modelPanel->Load(ModelPanelData(mesh), &m_settings);
     cLODChoice->removeAll();
     cLODChoice->add("LOD 0");
     cLODChoice->select(0);
@@ -1125,105 +1013,21 @@ void ControlPanel::OnLoadModel(const MdlMesh &mesh, const QString &path) {
         cMaterials->add(material.c_str());
     cMaterials->select(0);
     Fill(cMessageList, mesh.textures, "None");
-    Fill(cMaterialList, mesh.textures, "None");
-    m_materialEditor.Load(FromQt(path), mesh.textures, mesh.materialPaths);
-    cMaterialList->select(0);
-    FillMaterialParams();
+    m_materialsPanel->materials->Load(FromQt(path), mesh.textures, mesh.materialPaths, m_settings);
 
-    initSequenceChoices();
+    m_sequencePanel->sequence->Load(&m_settings, info.sequences);
     initBoneControllers();
-    updateSpeedScale();
 
-    PopulateBoneList(cIKTouch, info.bones);
+    m_ikRule->ik->SetBones(info.bones);
     m_pBoneWindow->OnLoadModel(mesh);
     m_pAttachmentsWindow->OnLoadModel(info);
     m_pJiggleWindow->OnLoadModel(FromQt(path), info.bones);
-    UpdateIKRuleWindow();
 
-    m_flexControllers = mesh.flex.controllers;
-    m_flexPage = 0;
-    // LoadViewerModel already reset flexRaw
-    UpdateFlexPage();
-}
-
-void ControlPanel::SetFlexController(const size_t index, float value) const {
-    m_settings.flexRaw[index] = ViewerFlexRaw(m_flexControllers[index], value);
-    ++m_settings.flexRevision;
+    m_flexPanel->Load(mesh.flex.controllers, &m_settings);
 }
 
 StudioAnimation* ControlPanel::anim() const {
     return m_settings.animation.get();
-}
-
-
-int64_t ControlPanel::GetSequenceForSelection(const int64_t slot, const int64_t selection) const {
-    const auto &table = m_selectionToSequence[slot];
-    return selection >= 0 && selection < table.size() ? table[selection] : 0;
-}
-
-int64_t ControlPanel::GetSelectionForSequence(const int64_t slot, const int64_t sequence) const {
-    const auto &table = m_sequenceToSelection[slot];
-    return sequence >= 0 && sequence < table.size() ? table[sequence] : -1;
-}
-
-// upstream initSequenceChoices: optional faceposer-type/name sort, hidden sequences and per-slot filters.
-void ControlPanel::initSequenceChoices(int onlySlot) {
-    if (!anim()) {
-        for (auto* choice: cSequence) {
-            choice->removeAll();
-            for (const auto &sequence: m_info.sequences)
-                choice->add(sequence.c_str());
-            choice->select(0);
-        }
-        return;
-    }
-    const SequenceList list(*anim(), m_sequenceOptions);
-    for (int i = 0; i < MAX_SEQUENCES; i++) {
-        if (onlySlot >= 0 && i != onlySlot)
-            continue;
-        const auto choices = list.Filter(FromQt(leSequenceFilter[i]->text()));
-        m_selectionToSequence[i] = choices.selectionToSequence;
-        m_sequenceToSelection[i] = choices.sequenceToSelection;
-        cSequence[i]->removeAll();
-        for (const auto &name: choices.names)
-            cSequence[i]->add(name.c_str());
-        cSequence[i]->select(0);
-        if (onlySlot == -1)
-            slSequence[i]->setValue(0);
-        const int sequence = GetSequenceForSelection(i, 0);
-        if (i == 0) {
-            setSequence(sequence);
-            showActivityModifiers(sequence);
-        }
-        else
-            setOverlaySequence(i, sequence, slSequence[i]->getValue());
-    }
-
-    if (onlySlot == -1) {
-        for (int i = 0; i < NUM_POSEPARAMETERS; i++) {
-            float min, max;
-            const bool used = anim()->GetPoseParameterRange(i, &min, &max);
-            if (used) {
-                cPoseParameter[i]->removeAll();
-                for (int j = 0; j < anim()->PoseParameterCount(); j++)
-                    cPoseParameter[i]->add(anim()->PoseParameterName(j).c_str());
-                cPoseParameter[i]->select(i);
-                slPoseParameter[i]->setRange(min, max, 1000);
-                mxToolTip::add(slPoseParameter[i], anim()->PoseParameterName(i).c_str());
-                lePoseParameter[i]->setLabel("%.1f", 0.0);
-            }
-            for (QWidget* widget: std::initializer_list<QWidget*>{
-                     cPoseParameter[i], slPoseParameter[i], lePoseParameter[i]
-                 }) {
-                widget->setEnabled(used);
-                widget->setVisible(used);
-            }
-            slPoseParameter[i]->setValue(0.0);
-            setBlend(i, 0.0);
-        }
-        for (int i = 0; i < anim()->PoseParameterCount(); i++)
-            setBlend(i, 0.0);
-    }
 }
 
 // upstream initBoneControllers
@@ -1241,308 +1045,24 @@ void ControlPanel::initBoneControllers() {
     }
 }
 
-void ControlPanel::setSequence(int sequence) {
-    const int selection = GetSelectionForSequence(0, sequence);
-    if (selection >= 0) {
-        cSequence[0]->select(selection);
-        anim()->SetSequence(sequence);
-    }
-    else {
-        cSequence[0]->select(0);
-        anim()->SetSequence(GetSequenceForSelection(0, selection));
-    }
-    updateFrameSelection();
-    updateGroundSpeed();
-}
-
-void ControlPanel::setOverlaySequence(int num, int sequence, float weight) {
-    const int selection = GetSelectionForSequence(num, sequence);
-    if (selection >= 0)
-        cSequence[num]->select(selection);
-    else {
-        cSequence[num]->select(0);
-        sequence = GetSequenceForSelection(num, 0);
-    }
-    anim()->SetOverlaySequence(num - 1, sequence, weight);
-    slSequence[num]->setValue(weight);
-    updateFrameSelection();
-}
-
-void ControlPanel::showActivityModifiers(int sequence) {
-    const auto modifiers = anim()->ActivityModifiers(sequence);
-    cActivityModifiers->setEnabled(!modifiers.empty());
-    cActivityModifiers->removeAll();
-    for (const auto &modifier: modifiers)
-        cActivityModifiers->add(modifier.c_str());
-    cActivityModifiers->select(0);
-}
-
-int ControlPanel::getFrameSelection() const {
-    for (int i = 0; i < MAX_SEQUENCES; i++)
-        if (rbFrameSelection[i]->isChecked())
-            return i;
-    return 0;
-}
-
-void ControlPanel::setFrame(float frame) {
-    const int shown = anim()->SetFrame(getFrameSelection(), int(frame));
-    lForcedFrame->setLabel("%3d", shown);
-}
-
-void ControlPanel::updateFrameSelection() {
-    const int maxFrame = anim()->GetMaxFrame(getFrameSelection());
-    slForceFrame->setRange(0, maxFrame, maxFrame);
-    slForceFrame->setSteps(1, 1);
-}
-
-void ControlPanel::updateFrameSlider() {
-    const float frame = anim()->GetFrame(getFrameSelection());
-    lForcedFrame->setLabel("%3.1f", frame);
-    slForceFrame->setValue(frame);
-}
-
-void ControlPanel::setSpeedScale(float scale) {
-    slSpeedScale->setValue(scale);
-    m_settings.speedScale = scale;
-    updateSpeedScale();
-}
-
-void ControlPanel::updateSpeedScale() {
-    laFPS->setLabel("x %.2f = %.1f fps", m_settings.speedScale,
-                    anim() ? m_settings.speedScale * anim()->GetFPS() : 0.0f);
-}
-
-void ControlPanel::setBlend(int index, float value) {
-    anim()->SetPoseParameter(index, value);
-    // reset number of frames....
-    updateFrameSelection();
-    updateGroundSpeed();
-}
-
-void ControlPanel::updateGroundSpeed() {
-    laGroundSpeed->setLabel("Speed: %.2f", anim()->GetGroundSpeed());
-}
-
-void ControlPanel::SaveSelectedSequences() {
-    for (int i = 0; i < MAX_SEQUENCES; i++) {
-        const int index = cSequence[i]->getSelectedIndex();
-        m_savedSequences[i] = index >= 0 ? GetSequenceForSelection(i, index) : 0;
-        if (i > 0)
-            m_savedWeights[i] = slSequence[i]->getValue();
-    }
-}
-
-void ControlPanel::RestoreSelectedSequences() {
-    for (int i = 0; i < MAX_SEQUENCES; i++)
-        if (i == 0)
-            setSequence(m_savedSequences[i]);
-        else
-            setOverlaySequence(i, m_savedSequences[i], m_savedWeights[i]);
-}
-
 void ControlPanel::OnAnimationTick() {
-    if (!anim())
-        return;
-    updateFrameSlider();
-    updateGroundSpeed();
-    laBlendAmount->setLabel("%.3f %%", 100.0f * anim()->GetTransitionAmount());
+    m_sequencePanel->sequence->Tick();
 }
 
 void ControlPanel::setSequenceListOption(int id, bool on) {
-    bool &option = id == IDC_VIEW_ACTIVITIES
-                       ? m_sequenceOptions.showActivities
-                       : id == IDC_VIEW_HIDDEN
-                             ? m_sequenceOptions.showHidden
-                             : id == IDC_VIEW_SEQUENCE_INDICES
-                                   ? m_sequenceOptions.showIndices
-                                   : m_sequenceOptions.sort;
-    option = on;
-    if (!anim())
-        return;
-    SaveSelectedSequences();
-    initSequenceChoices();
-    RestoreSelectedSequences();
-}
-
-// upstream ControlPanel::setBodypart: list the part's submodels and select its current one.
-void ControlPanel::SetBodypart(int part) {
-    cSubmodel->removeAll();
-    if (part < 0 || size_t(part) >= m_info.bodyModels.size())
-        return;
-    for (const auto &model: m_info.bodyModels[part])
-        cSubmodel->add(model.empty() ? "blank" : model.c_str());
-    cSubmodel->select(m_settings.bodygroups[part]);
-}
-
-void ControlPanel::UpdateBodyInfo() {
-    lModelInfo2->setLabel("%s", FormatBodyInfo(m_info, m_materialCount, m_settings.bodygroups).c_str());
-}
-
-int32_t ControlPanel::FlexIndex(const int32_t slot) const {
-    const int index = m_flexPage * NUM_FLEX_SLIDERS + slot;
-    return index < static_cast<int32_t>(m_flexControllers.size()) ? index : -1;
-}
-
-void ControlPanel::UpdateFlexPage() {
-    const int32_t pages = std::max(
-        1, (vstd::as_signed_checked<int32_t>(m_flexControllers.size()) + NUM_FLEX_SLIDERS - 1) / NUM_FLEX_SLIDERS);
-    m_flexPage = std::clamp(m_flexPage, 0, pages - 1);
-    for (int32_t i = 0; i < NUM_FLEX_SLIDERS; i++) {
-        const int32_t index = FlexIndex(i);
-        const auto name = index >= 0 ? ToQt(m_flexControllers[index].name) : QString();
-        lFlex[i]->setText(name);
-        lFlex[i]->setToolTip(name);
-        slFlexScale[i]->setEnabled(index >= 0);
-    }
-    lFlexPage->setLabel("Page %d / %d", m_flexPage + 1, pages);
-    bFlexPrev->setEnabled(m_flexPage > 0);
-    bFlexNext->setEnabled(m_flexPage + 1 < pages);
-    UpdateFlexSliders();
-}
-
-void ControlPanel::UpdateFlexSliders() {
-    for (int i = 0; i < NUM_FLEX_SLIDERS; i++) {
-        const int index = FlexIndex(i);
-        slFlexScale[i]->setValue(index >= 0 ? m_settings.flexRaw[index] : 0.f);
-    }
-    redraw();
+    const auto option = id == IDC_VIEW_ACTIVITIES ? SequenceOption::Activities :
+                        id == IDC_VIEW_HIDDEN ? SequenceOption::Hidden :
+                        id == IDC_VIEW_SEQUENCE_INDICES ? SequenceOption::Indices : SequenceOption::Sort;
+    m_sequencePanel->sequence->SetOption(option, on);
 }
 
 void ControlPanel::OnUnloadModel() {
-    lModelInfo1->setLabel("No Model.");
-    lModelInfo2->setLabel("");
-    m_info = {};
+    m_modelPanel->Load({}, nullptr);
+    m_sequencePanel->sequence->Load(nullptr);
+    m_ikRule->ik->SetBones({});
     m_settings.bodygroups.clear();
-    m_materialEditor.Unload();
-    FillMaterialParams();
-}
-
-int ControlPanel::SelectedMaterial() const {
-    const int row = cMaterialList->getSelectedIndex();
-    return row >= 0 && row < m_materialEditor.Count() ? row : -1;
-}
-
-std::vector<int> ControlPanel::TargetMaterials() const {
-    return m_materialEditor.Targets(SelectedMaterial(), cbMaterialParamMultiEdit->isChecked());
-}
-
-std::string ControlPanel::SelectedParam() const {
-    const int row = cMaterialParamList->getSelectedIndex();
-    return row >= 0 && size_t(row) < m_paramKeys.size() ? m_paramKeys[row] : std::string();
-}
-
-void ControlPanel::SetMaterialParam(const std::vector<int> &materials, const std::string &key,
-                                    const std::optional<std::string> &value) {
-    m_materialEditor.SetParam(materials, key, value);
-    redraw();
-    UpdateMaterialParamRows();
-}
-
-void ControlPanel::FillMaterialParams(const std::string &select) {
-    m_paramKeys.clear();
-    if (const int material = SelectedMaterial(); material >= 0)
-        m_paramKeys = m_materialEditor.Keys(material);
-    cMaterialParamList->removeAll();
-    for (size_t i = 0; i < m_paramKeys.size(); ++i)
-        cMaterialParamList->add("");
-    if (m_paramKeys.empty())
-        cMaterialParamList->add("None");
-    UpdateMaterialParamRows();
-    const auto selected = std::ranges::find(m_paramKeys, select);
-    cMaterialParamList->select(selected == m_paramKeys.end() ? -1 : int(selected - m_paramKeys.begin()));
-    ShowMaterialParamEditor();
-}
-
-void ControlPanel::UpdateMaterialParamRows() {
-    // Materials list: * unsaved edits, ! failed to read or build.
-    for (int i = 0; i < m_materialEditor.Count() && i < cMaterialList->count(); ++i)
-        cMaterialList->setItemText(i, m_materialEditor.MaterialRowText(i).c_str());
-    const size_t unsaved = m_materialEditor.UnsavedCount();
-    bMaterialSync->setEnabled(unsaved);
-    bMaterialSync->setLabel(unsaved ? "Sync to disk (%d)" : "Sync to disk", int(unsaved));
-    const auto targets = TargetMaterials();
-    bMaterialRevert->setEnabled(std::ranges::any_of(targets, [&](int i) { return !m_materialEditor.Edits(i).empty(); }));
-
-    const int material = SelectedMaterial();
-    bMaterialParamCopyToClipboard->setEnabled(material >= 0 && !m_materialEditor.Entries()[material].source.vmt.empty());
-    if (material < 0) {
-        lMaterialStatus->setLabel("");
-        return;
-    }
-    const auto &entry = m_materialEditor.Entries()[material];
-    const auto filter = FromQt(leMaterialParamFilter->text());
-    for (size_t row = 0; row < m_paramKeys.size(); ++row) {
-        cMaterialParamList->setItemText(int(row), m_materialEditor.ParamRowText(material, m_paramKeys[row]).c_str());
-        cMaterialParamList->item(int(row))->setHidden(!m_materialEditor.ParamRowMatches(material, m_paramKeys[row], filter));
-    }
-    const auto error = [](const QString &text) { return QStringLiteral("<span style=\"color:#e05252\">%1</span>").arg(text.toHtmlEscaped()); };
-    QString status = !entry.sourceError.empty() ? error(ToQt(entry.sourceError))
-                     : QStringLiteral("<b>%1</b><br>%2").arg(ToQt(entry.source.shader).toHtmlEscaped(), ToQt(entry.source.vmt).toHtmlEscaped());
-    if (!entry.buildError.empty())
-        status += QStringLiteral("<br>") + error(QStringLiteral("Not applied: ") + ToQt(entry.buildError));
-    if (const auto edits = m_materialEditor.Edits(material).size())
-        status += QStringLiteral("<br>%1 unsaved change(s) in this material").arg(edits);
-    lMaterialStatus->setText(status);
-}
-
-void ControlPanel::ShowMaterialParamEditor() {
-    const int material = SelectedMaterial();
-    const auto key = SelectedParam();
-    const bool any = material >= 0 && !key.empty();
-    const auto type = any ? m_materialEditor.Type(material, key) : MaterialParamType::Text;
-    const auto value = any ? m_materialEditor.Value(material, key).value_or(std::string()) : std::string();
-    for (QWidget *row: std::initializer_list<QWidget *>{lMaterialParamType, leMaterialParamText})
-        m_materialParamForm->setRowVisible(row, any);
-    cMaterialParamType->select(int(type));
-    if (FromQt(leMaterialParamText->text()) != value) // keeps the cursor while typing
-        leMaterialParamText->setText(value.c_str());
-    m_materialParamForm->setRowVisible(cbMaterialParamBool, any && type == MaterialParamType::Bool);
-    cbMaterialParamBool->setChecked(ParseVmtFloat(value).value_or(0) != 0);
-    const bool vector = any && (type == MaterialParamType::Vec2 || type == MaterialParamType::Vec3 || type == MaterialParamType::Color);
-    m_materialParamForm->setRowVisible(wMaterialParamComponents, vector);
-    if (vector) {
-        const auto numbers = ParseVmtNumbers(value);
-        const bool bytes = IsVmtByteVector(value);
-        for (int i = 0; i < 3; ++i) {
-            const QSignalBlocker quiet(sbMaterialParamComponents[i]);
-            sbMaterialParamComponents[i]->setVisible(i < (type == MaterialParamType::Vec2 ? 2 : 3));
-            sbMaterialParamComponents[i]->setSingleStep(bytes ? 1 : 0.05);
-            sbMaterialParamComponents[i]->setValue(size_t(i) < numbers.size() ? numbers[i] : 0);
-        }
-        bMaterialParamColor->setVisible(type == MaterialParamType::Color);
-        bMaterialParamColor->setIcon(Swatch(value));
-    }
-    m_materialParamForm->setRowVisible(slMaterialParamFloat, any && type == MaterialParamType::Scalar);
-    if (type == MaterialParamType::Scalar) {
-        const float number = ParseVmtFloat(value).value_or(0);
-        slMaterialParamFloat->setRange(std::min(0.f, 2 * number), std::max(1.f, 2 * number), 1000);
-        slMaterialParamFloat->setValue(number);
-    }
-    const bool transform = any && type == MaterialParamType::Transform;
-    for (QWidget *slider: std::initializer_list<QWidget *>{slMaterialParamMatrixSliderRotation, slMaterialParamMatrixSliderScaleX,
-                                                           slMaterialParamMatrixSliderScaleY, slMaterialParamMatrixSliderTranslateX,
-                                                           slMaterialParamMatrixSliderTranslateY})
-        m_materialParamForm->setRowVisible(slider, transform);
-    if (transform) {
-        const auto t = ParseUvTransform(value);
-        slMaterialParamMatrixSliderRotation->setValue(t.rotate);
-        slMaterialParamMatrixSliderScaleX->setValue(t.scale[0]);
-        slMaterialParamMatrixSliderScaleY->setValue(t.scale[1]);
-        slMaterialParamMatrixSliderTranslateX->setValue(t.translate[0]);
-        slMaterialParamMatrixSliderTranslateY->setValue(t.translate[1]);
-    }
-}
-
-void ControlPanel::SyncMaterials() {
-    const auto failures = m_materialEditor.Sync();
-    redraw();
-    FillMaterialParams(SelectedParam());
-    if (!failures.empty()) {
-        std::string text = "Some edits were not written:";
-        for (const auto &failure: failures)
-            text += "\n" + failure;
-        mxMessageBox(this, text.c_str(), "Sync materials", MX_MBERROR | MX_MBOK);
-    }
+    m_materialsPanel->materials->Unload();
+    m_flexPanel->Load({}, nullptr);
 }
 
 int ControlPanel::handleEvent(mxEvent* event) {
@@ -1550,246 +1070,8 @@ int ControlPanel::handleEvent(mxEvent* event) {
         return 0;
 
     switch (event->action) {
-        case IDC_MATERIALVARMATS:
-            FillMaterialParams(SelectedParam());
-            break;
-
-        case IDC_MATERIALVARPARAMS:
-            ShowMaterialParamEditor();
-            break;
-
-        case IDC_MATVARTYPE:
-            if (const auto key = SelectedParam(); !key.empty()) {
-                m_materialEditor.SetType(key, MaterialParamType(cMaterialParamType->getSelectedIndex()));
-                ShowMaterialParamEditor();
-            }
-            break;
-
-        case IDC_MATVAREDIT:
-            if (const auto key = SelectedParam(); !key.empty()) {
-                SetMaterialParam(TargetMaterials(), key, FromQt(leMaterialParamText->text()));
-                ShowMaterialParamEditor(); // sliders, check box and components follow the typed text
-            }
-            break;
-
-        case IDC_MATVARBOOL:
-            if (const auto key = SelectedParam(); !key.empty()) {
-                SetMaterialParam(TargetMaterials(), key, std::string(cbMaterialParamBool->isChecked() ? "1" : "0"));
-                leMaterialParamText->setText(cbMaterialParamBool->isChecked() ? "1" : "0");
-            }
-            break;
-
-        case IDC_MATVARSLIDERFLOAT:
-            if (const auto key = SelectedParam(); !key.empty()) {
-                const auto value = FormatVmtNumber(slMaterialParamFloat->getValue());
-                SetMaterialParam(TargetMaterials(), key, value);
-                leMaterialParamText->setText(value.c_str());
-            }
-            break;
-
-        case IDC_MATVARSLIDERMATRIX:
-            if (const auto key = SelectedParam(); !key.empty() && SelectedMaterial() >= 0) {
-                auto t = ParseUvTransform(m_materialEditor.Value(SelectedMaterial(), key).value_or(std::string()));
-                t.rotate = slMaterialParamMatrixSliderRotation->getValue();
-                t.scale[0] = slMaterialParamMatrixSliderScaleX->getValue();
-                t.scale[1] = slMaterialParamMatrixSliderScaleY->getValue();
-                t.translate[0] = slMaterialParamMatrixSliderTranslateX->getValue();
-                t.translate[1] = slMaterialParamMatrixSliderTranslateY->getValue();
-                const auto value = FormatUvTransform(t);
-                SetMaterialParam(TargetMaterials(), key, value);
-                leMaterialParamText->setText(value.c_str());
-            }
-            break;
-
-        case IDC_MATVARCOLORPICKER:
-            if (const auto key = SelectedParam(); !key.empty() && SelectedMaterial() >= 0) {
-                // Live preview while picking; Cancel restores the edits as they were.
-                const auto targets = TargetMaterials();
-                auto *dialog = new QColorDialog(
-                    ToQt(ParseVmtColor(m_materialEditor.Value(SelectedMaterial(), key).value_or(std::string()))), this);
-                dialog->setAttribute(Qt::WA_DeleteOnClose);
-                QObject::connect(dialog, &QColorDialog::currentColorChanged, this, [this, targets, key](const QColor &color) {
-                    SetMaterialParam(targets, key, FormatVmtColor(FromQt(color)));
-                    ShowMaterialParamEditor();
-                });
-                QObject::connect(dialog, &QDialog::rejected, this, [this, saved = m_materialEditor.Snapshot()] {
-                    if (!m_materialEditor.Restore(saved))
-                        return;
-                    redraw();
-                    FillMaterialParams(SelectedParam());
-                });
-                dialog->open();
-            }
-            break;
-
-        case IDC_MATVARADD: {
-            const auto name = FromQt(leMaterialParamName->text().trimmed());
-            if (!IsValidMaterialParamName(name)) {
-                lMaterialStatus->setText(QStringLiteral("Parameter names start with $ (or %) and have no spaces, quotes or braces."));
-                break;
-            }
-            auto key = name;
-            vstd::make_lower_ascii(key);
-            const auto type = MaterialParamType(cMaterialNewParamType->getSelectedIndex());
-            m_materialEditor.SetType(key, type);
-            std::vector<int> missing;
-            for (const int i: TargetMaterials())
-                if (!m_materialEditor.Value(i, key))
-                    missing.push_back(i);
-            SetMaterialParam(missing, key, std::string(DefaultMaterialParamValue(type)));
-            FillMaterialParams(key);
-            break;
-        }
-
-        case IDC_MATVARREMOVE:
-            if (const auto key = SelectedParam(); !key.empty()) {
-                SetMaterialParam(TargetMaterials(), key, std::nullopt);
-                FillMaterialParams();
-            }
-            break;
-
-        case IDC_MATVARREVERT:
-            m_materialEditor.Revert(TargetMaterials());
-            redraw();
-            FillMaterialParams(SelectedParam());
-            break;
-
-        case IDC_MATVARSYNC:
-            SyncMaterials();
-            break;
-
-        case IDC_MATVARCOPYTOCLIPBOARD:
-            if (const int material = SelectedMaterial(); material >= 0 && !m_materialEditor.Entries()[material].source.vmt.empty()) {
-                try {
-                    QGuiApplication::clipboard()->setText(ToQt(m_materialEditor.PatchedVmt(material)));
-                }
-                catch (const std::exception &error) {
-                    lMaterialStatus->setText(QString::fromUtf8(error.what()));
-                }
-            }
-            break;
-
-        case IDC_SKINS:
-            if (const int skin = cSkin->getSelectedIndex(); skin >= 0) {
-                m_settings.skin = skin;
-                redraw();
-            }
-            break;
-
-        case IDC_BODYPART:
-            SetBodypart(cBodypart->getSelectedIndex());
-            break;
-
-        case IDC_SUBMODEL:
-            if (const int part = cBodypart->getSelectedIndex(), model = cSubmodel->getSelectedIndex();
-                part >= 0 && size_t(part) < m_settings.bodygroups.size() && model >= 0) {
-                m_settings.bodygroups[part] = model;
-                UpdateBodyInfo();
-                redraw();
-            }
-            break;
-
-        case IDC_ROLL_BODYGROUPS:
-            for (size_t i = 0; i < m_settings.bodygroups.size(); ++i)
-                m_settings.bodygroups[i] = int(
-                    QRandomGenerator::global()->bounded(qsizetype(m_info.bodyModels[i].size())));
-            SetBodypart(cBodypart->getSelectedIndex());
-            UpdateBodyInfo();
-            redraw();
-            break;
-
-        case IDC_RENDERMODE:
-            // shortcut: only Wireframe and Textured have renderer paths; other modes draw textured until ported.
-            m_settings.wireframe = cRenderMode->getSelectedIndex() == 0;
-            redraw();
-            break;
-
-        case IDC_OVERLAY_WIREFRAME:
-            m_settings.wireframeOverlay = cbOverlayWireframe->isChecked();
-            redraw();
-            break;
-
-        case IDC_EYELOOK:
-            m_settings.eyeLook = dynamic_cast<QCheckBox*>(event->widget)->isChecked();
-            redraw();
-            break;
-
-        case IDC_SHOWORIGINAXIS:
-            m_settings.showOriginAxis = cbShowOriginAxis->isChecked();
-            redraw();
-            break;
-
-        case IDC_ORIGINAXISLENGTH:
-            m_settings.originAxisLength = leOriginAxisLength->getValue();
-            redraw();
-            break;
-
-        case IDC_BONES:
-            m_settings.showBones = cbBones->isChecked();
-            redraw();
-            break;
-
-        case IDC_ATTACHMENTS:
-            m_settings.showAttachments = cbAttachments->isChecked();
-            redraw();
-            break;
-
-        case IDC_HITBOXES:
-            m_settings.showHitboxes = cbHitBoxes->isChecked();
-            redraw();
-            break;
-
-        case IDC_NORMALS:
-            m_settings.showNormals = cbNormals->isChecked();
-            redraw();
-            break;
-
-        case IDC_TANGENTFRAME:
-            m_settings.showTangents = cbTangentFrame->isChecked();
-            redraw();
-            break;
-
-        case IDC_RENDER_FOV: {
-            // Ignore partial input while typing; tan() is unusable outside (0, 180).
-            bool ok = false;
-            const float fov = leFOV->text().toFloat(&ok);
-            if (ok && fov > 0 && fov < 180) {
-                m_settings.fov = fov;
-                redraw();
-            }
-            break;
-        }
-
-        case IDC_SPECULAR:
-            m_settings.specular = cbSpecular->isChecked();
-            redraw();
-            break;
-
         case IDC_FORCEFRAME:
-            if (anim()) {
-                setFrame(slForceFrame->getValue());
-                setSpeedScale(0); // stop the animation
-            }
-            break;
-
-        case IDC_SPEEDSCALE:
-            setSpeedScale(slSpeedScale->getValue());
-            break;
-
-        case IDC_BLENDTIME:
-            laBlendTime->setLabel("%.2f s", slBlendTime->getValue());
-            if (anim())
-                anim()->SetBlendTime(slBlendTime->getValue());
-            break;
-
-        case IDC_BLENDSEQUENCECHANGES:
-            if (anim())
-                anim()->blendSequenceChanges = dynamic_cast<QCheckBox*>(event->widget)->isChecked();
-            break;
-
-        case IDC_BLENDNOW:
-            if (anim())
-                anim()->StartBlending();
+            m_sequencePanel->sequence->Scrub(int(slForceFrame->getValue()));
             break;
 
         case IDC_RUNIK:
@@ -1837,29 +1119,6 @@ int ControlPanel::handleEvent(mxEvent* event) {
             lPhysicsParamRotDamping->setLabel("%.2f", slPhysicsParamRotDamping->getValue());
             break;
 
-        case IDC_IKRULE_CHOICE:
-            UpdateIKRuleWindow();
-            break;
-
-        case IDC_IKRULE_CHAIN:
-        case IDC_IKRULE_TOUCH:
-        case IDC_IKRULE_ATTACHMENT:
-        case IDC_IKRULE_RANGE_TOGGLE:
-        case IDC_IKRULE_RANGE_START:
-        case IDC_IKRULE_RANGE_PEAK:
-        case IDC_IKRULE_RANGE_TAIL:
-        case IDC_IKRULE_RANGE_END:
-        case IDC_IKRULE_CONTACT_TOGGLE:
-        case IDC_IKRULE_CONTACT_FRAME:
-        case IDC_IKRULE_USING:
-            BuildIKRuleQCString();
-            break;
-
-        case IDC_EVENT_SOUND_FRAME:
-        case IDC_EVENT_SOUND_NAME:
-            BuildEventQCString();
-            break;
-
         case IDC_COMPILE_SELECTEDTOGGLE:
             bCompileSelectedToggle = !bCompileSelectedToggle;
             bCompileQCWhenSelected->setLabel(bCompileSelectedToggle
@@ -1867,89 +1126,7 @@ int ControlPanel::handleEvent(mxEvent* event) {
                                                  : "One-click compile [OFF]");
             break;
 
-        case IDC_FLEXDEFAULTS:
-        case IDC_FLEXZERO:
-        case IDC_FLEXONE:
-        case IDC_FLEXRANDOM:
-            for (auto i = 0; i < m_flexControllers.size(); i++)
-                SetFlexController(i, event->action == IDC_FLEXONE
-                                         ? 1.0f
-                                         : event->action == IDC_FLEXRANDOM
-                                               ? vstd::rand_float(0.0f, 1.0f)
-                                               : 0.0f);
-            UpdateFlexSliders();
-            break;
-
-        case IDC_FLEXPREV:
-        case IDC_FLEXNEXT:
-            m_flexPage += event->action == IDC_FLEXNEXT ? 1 : -1;
-            UpdateFlexPage();
-            break;
-
         default:
-            if (event->action >= IDC_FLEXSCALE && event->action < IDC_FLEXSCALE + NUM_FLEX_SLIDERS) {
-                // SetFlexControllerRaw: the slider value is already normalized.
-                const int index = FlexIndex(event->action - IDC_FLEXSCALE);
-                if (index >= 0) {
-                    m_settings.flexRaw[index] = std::clamp(slFlexScale[event->action - IDC_FLEXSCALE]->getValue(), 0.0f,
-                                                           1.0f);
-                    ++m_settings.flexRevision;
-                    redraw();
-                }
-            }
-            else if (!anim())
-                break;
-            else if (event->action >= IDC_SEQUENCE0 && event->action < IDC_SEQUENCE0 + MAX_SEQUENCES ||
-                     event->action >= IDC_SEQUENCESCALE0 && event->action < IDC_SEQUENCESCALE0 + MAX_SEQUENCES) {
-                const int i = event->action < IDC_SEQUENCESCALE0
-                                  ? event->action - IDC_SEQUENCE0
-                                  : event->action - IDC_SEQUENCESCALE0;
-                const int index = cSequence[i]->getSelectedIndex();
-                const int sequence = index >= 0 ? GetSequenceForSelection(i, index) : 0;
-                if (i == 0) {
-                    if (index >= 0) {
-                        setSequence(sequence);
-                        showActivityModifiers(sequence);
-                    }
-                }
-                else
-                    setOverlaySequence(i, sequence, slSequence[i]->getValue());
-            }
-            else if (event->action >= IDC_SEQUENCEFILTER0 && event->action < IDC_SEQUENCEFILTER0 + MAX_SEQUENCES) {
-                SaveSelectedSequences();
-                initSequenceChoices(event->action - IDC_SEQUENCEFILTER0);
-                RestoreSelectedSequences();
-            }
-            else if (event->action >= IDC_FRAMESELECTION0 && event->action < IDC_FRAMESELECTION0 + MAX_SEQUENCES)
-                updateFrameSelection();
-            else if (event->action >= IDC_POSEPARAMETER && event->action < IDC_POSEPARAMETER + NUM_POSEPARAMETERS) {
-                const int index = event->action - IDC_POSEPARAMETER;
-                const int poseparam = cPoseParameter[index]->getSelectedIndex();
-                float min, max;
-                if (anim()->GetPoseParameterRange(poseparam, &min, &max)) {
-                    slPoseParameter[index]->setRange(min, max, 1000);
-                    slPoseParameter[index]->setValue(anim()->GetPoseParameter(poseparam));
-                    lePoseParameter[index]->setLabel("%.1f", anim()->GetPoseParameter(poseparam));
-                }
-            }
-            else if (event->action >= IDC_POSEPARAMETER_SCALE && event->action < IDC_POSEPARAMETER_SCALE +
-                     NUM_POSEPARAMETERS) {
-                const int index = event->action - IDC_POSEPARAMETER_SCALE;
-                setBlend(cPoseParameter[index]->getSelectedIndex(), slPoseParameter[index]->getValue());
-                lePoseParameter[index]->setLabel("%.1f", slPoseParameter[index]->getValue());
-            }
-            else if (event->action >= IDC_POSEPARAMETER_VALUE && event->action < IDC_POSEPARAMETER_VALUE +
-                     NUM_POSEPARAMETERS) {
-                // upstream applies the typed value on key press; the Qt line edit reports every edit
-                const int index = event->action - IDC_POSEPARAMETER_VALUE;
-                const int poseparam = cPoseParameter[index]->getSelectedIndex();
-                bool ok = false;
-                const float value = lePoseParameter[index]->text().toFloat(&ok);
-                if (ok) {
-                    setBlend(poseparam, value);
-                    slPoseParameter[index]->setValue(anim()->GetPoseParameter(poseparam));
-                }
-            }
             // Remaining controls need physics or compilation, which the port lacks so far.
             break;
     }
@@ -2268,7 +1445,7 @@ int CBoneControlWindow::handleEvent(mxEvent* event) {
 
         case IDC_BONE_ADD_HITBOX:
             if (boxes && loaded) {
-                boxes->push_back({m_bone, 0, Vec3(-8, -8, -8), Vec3(8, 8, 8), Vec3(), 0, std::string()});
+                boxes->push_back({m_bone, 0, Vector(-8, -8, -8), Vector(8, 8, 8), vec3_origin, 0, std::string()});
                 ComputeHitboxList();
                 OnHitboxSelected(int(m_boneHitboxes.size()) - 1);
             }

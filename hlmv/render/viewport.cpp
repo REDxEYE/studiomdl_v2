@@ -31,7 +31,7 @@ constexpr float defaultYaw = -0.915f;
 constexpr float defaultPitch = 0.454f;
 constexpr float defaultFov = 65.0f; // HLMV default; frames the model at zoom 1
 
-static float halfFovTan(float degrees) { return std::tan(degreesToRadians(degrees) * 0.5f); }
+static float halfFovTan(float degrees) { return std::tan(DEG2RAD(degrees) * 0.5f); }
 
 constexpr Vertex quad[] = {
     {{-0.75f, -0.75f, 0.0f, 1.0f}, {0.0f, 0.0f}},
@@ -382,9 +382,11 @@ struct ModelRenderer::Impl
         if (mode == Drag::Light)
         {
             // HLMV Ctrl+LMB: one degree per pixel, yaw around up, pitch around the screen's horizontal axis.
-            const auto right = Vec3::crossProduct(Vec3(0, 0, 1), cameraDirection()).normalized();
-            m_lightDirection = (Quat::fromAxisAndAngle(right, -dy) *
-                                Quat::fromAxisAndAngle(0, 0, 1, dx)).rotatedVector(m_lightDirection).normalized();
+            const auto right = CrossProduct(Vector(0, 0, 1), cameraDirection()).Normalized();
+            Quaternion pitch, yaw;
+            AxisAngleQuaternion(right, -dy, pitch);
+            AxisAngleQuaternion({0, 0, 1}, dx, yaw);
+            m_lightDirection = VectorRotate(m_lightDirection, pitch * yaw).Normalized();
         }
         else if (mode == Drag::Orbit)
         {
@@ -394,8 +396,8 @@ struct ModelRenderer::Impl
         else
         {
             const auto offset = cameraDirection();
-            const auto right = Vec3::crossProduct(Vec3(0, 0, 1), offset).normalized();
-            const auto up = Vec3::crossProduct(offset, right);
+            const auto right = CrossProduct(Vector(0, 0, 1), offset).Normalized();
+            const auto up = CrossProduct(offset, right);
             const float scale = 2.2f * m_mesh.radius * m_zoom * halfFovTan(m_fov) / halfFovTan(defaultFov) /
                                 std::max(1, std::min(m_width, m_height));
             m_pan += (right * -dx + up * dy) * scale;
@@ -415,7 +417,7 @@ struct ModelRenderer::Impl
         return true;
     }
 
-    Vec3 cameraDirection() const
+    Vector cameraDirection() const
     {
         const auto horizontal = std::cos(m_pitch);
         return {std::cos(m_yaw) * horizontal, std::sin(m_yaw) * horizontal, std::sin(m_pitch)};
@@ -429,19 +431,18 @@ struct ModelRenderer::Impl
         const auto radius = m_mesh.radius;
         const auto target = m_mesh.center + m_pan;
         // HLMV's PerspectiveX: the FOV spans the viewport width.
-        const float tanX = halfFovTan(m_fov);
-        const float tanY = tanX * float(m_height) / float(m_width);
         // Like HLMV, the distance ignores the FOV: a wider lens shows the model smaller.
         const float distance = 1.1f * radius * m_zoom / (halfFovTan(defaultFov) * std::min(1.0f, float(m_height) / float(m_width)));
         const auto eye = target + cameraDirection() * distance;
-        const float reach = m_pan.length() + 2 * radius;
+        const float reach = m_pan.Length() + 2 * radius;
         const float zNear = std::max(distance - reach, distance * 0.01f);
-        Mat4 view, projection;
-        view.lookAt(eye, target, Vec3(0, 0, 1));
-        projection.frustum(-zNear * tanX, zNear * tanX, -zNear * tanY, zNear * tanY, zNear, distance + reach);
-        m_mvp = projection * view;
-        m_view = view;
-        const Vec4 rows[] = {m_mvp.row(0), -m_mvp.row(1), (m_mvp.row(2) + m_mvp.row(3)) * 0.5f, m_mvp.row(3)};
+        m_view = ViewerLookAt(eye, target, {0, 0, 1});
+        VMatrix projection;
+        MatrixBuildPerspectiveX(projection, m_fov, double(m_width) / m_height, zNear, distance + reach);
+        m_mvp = projection * VMatrix(m_view);
+        // Translated SFM shaders already convert Source's Y and depth conventions to OpenGL.
+        const Vector4D rows[] = {MatrixGetRowAsVector4D(m_mvp, 0), -MatrixGetRowAsVector4D(m_mvp, 1),
+                                 MatrixGetRowAsVector4D(m_mvp, 2), MatrixGetRowAsVector4D(m_mvp, 3)};
         for (const auto &slot : m_programs)
         {
             auto &program = slot->program.gl;
@@ -516,7 +517,7 @@ struct ModelRenderer::Impl
     {
         hlmv_gl::glMatrixMode(GL_PROJECTION);
         hlmv_gl::glPushMatrix();
-        hlmv_gl::glLoadMatrixf(m_mvp.constData());
+        hlmv_gl::glLoadMatrixf(OpenGLClipTranspose(m_mvp).Base());
         hlmv_gl::glMatrixMode(GL_MODELVIEW);
         hlmv_gl::glPushMatrix();
         hlmv_gl::glLoadIdentity();
@@ -560,15 +561,15 @@ struct ModelRenderer::Impl
         const auto &s = *m_settings;
         if (s.showNormals || (s.showTangents && m_mesh.hasTangents))
             updateDrawnVertices();
-        const auto vertex = [&](const Vec3 &p) { hlmv_gl::glVertex3f(p.x(), p.y(), p.z()); };
-        const auto line = [&](const Vec3 &from, const Vec3 &to) { vertex(from); vertex(to); };
+        const auto vertex = [&](const Vector &p) { hlmv_gl::glVertex3f(p.x, p.y, p.z); };
+        const auto line = [&](const Vector &from, const Vector &to) { vertex(from); vertex(to); };
         // HLMV's drawTransform: the matrix axes in red, green and blue.
-        const auto axes = [&](const Mat4 &m, float length) {
-            const auto origin = m.column(3).toVector3D();
+        const auto axes = [&](const matrix3x4_t &m, float length) {
+            const auto origin = m.GetOrigin();
             for (int axis = 0; axis < 3; ++axis)
             {
                 hlmv_gl::glColor3f(axis == 0, axis == 1, axis == 2);
-                line(origin, origin + m.column(axis).toVector3D().normalized() * length);
+                line(origin, origin + m.GetColumn(MatrixAxisType_t(axis)).Normalized() * length);
             }
         };
 
@@ -581,8 +582,8 @@ struct ModelRenderer::Impl
             for (const auto index : m_drawnVertices)
             {
                 const auto &v = vertices[index];
-                const Vec3 position(v.position[0], v.position[1], v.position[2]);
-                const Vec3 normal(v.normal[0], v.normal[1], v.normal[2]);
+                const Vector position(v.position[0], v.position[1], v.position[2]);
+                const Vector normal(v.normal[0], v.normal[1], v.normal[2]);
                 if (s.showNormals)
                 {
                     hlmv_gl::glColor3f(0, 0, 1);
@@ -590,11 +591,11 @@ struct ModelRenderer::Impl
                 }
                 if (s.showTangents && m_mesh.hasTangents)
                 {
-                    const Vec3 tangent(v.tangent[0], v.tangent[1], v.tangent[2]);
+                    const Vector tangent(v.tangent[0], v.tangent[1], v.tangent[2]);
                     hlmv_gl::glColor3f(1, 0, 0);
                     line(position, position + tangent * length);
                     hlmv_gl::glColor3f(0, 1, 0);
-                    line(position, position + Vec3::crossProduct(normal, tangent) * (v.tangent[3] * length));
+                    line(position, position + CrossProduct(normal, tangent) * (v.tangent[3] * length));
                 }
             }
             hlmv_gl::glEnd();
@@ -620,15 +621,14 @@ struct ModelRenderer::Impl
                 const auto *color = hullColor[(box.group % 8 + 8) % 8];
                 hlmv_gl::glColor3f(color[0] * dim, color[1] * dim, color[2] * dim);
                 // Source AngleMatrix: yaw about Z, then pitch about Y, then roll about X.
-                Mat4 transform = m_pose[box.bone];
-                transform.rotate(box.angles.y(), 0, 0, 1);
-                transform.rotate(box.angles.x(), 0, 1, 0);
-                transform.rotate(box.angles.z(), 1, 0, 0);
+                matrix3x4_t local;
+                AngleMatrix(QAngle(box.angles.x, box.angles.y, box.angles.z), local);
+                const auto transform = ConcatTransforms(m_pose[box.bone], local);
                 // shortcut: capsules draw as their bounds grown by the radius; draw true capsules if CS:GO models need it.
-                const Vec3 grow(std::max(box.radius, 0.0f), std::max(box.radius, 0.0f), std::max(box.radius, 0.0f));
+                const Vector grow(std::max(box.radius, 0.0f), std::max(box.radius, 0.0f), std::max(box.radius, 0.0f));
                 const auto min = box.min - grow, max = box.max + grow;
                 const auto corner = [&](int c) {
-                    return transform.map(Vec3(c & 1 ? max.x() : min.x(), c & 2 ? max.y() : min.y(), c & 4 ? max.z() : min.z()));
+                    return VectorTransform(Vector(c & 1 ? max.x : min.x, c & 2 ? max.y : min.y, c & 4 ? max.z : min.z), transform);
                 };
                 for (int c = 0; c < 8; ++c)
                     for (int bit = 1; bit < 8; bit <<= 1)
@@ -646,14 +646,14 @@ struct ModelRenderer::Impl
                 {
                     axes(bone, s.originAxisLength * 0.1f);
                     hlmv_gl::glColor3f(highlightBone >= 0, 1, highlightBone < 0);
-                    line(m_pose[parent].column(3).toVector3D(), bone.column(3).toVector3D());
+                    line(m_pose[parent].GetOrigin(), bone.GetOrigin());
                 }
                 if (highlightBone < 0 || size_t(highlightBone) == i)
                     axes(bone, s.originAxisLength * 0.4f);
             }
         if (s.showAttachments)
             for (const auto &attachment : m_mesh.attachments)
-                axes(m_pose[attachment.bone] * attachment.local, s.originAxisLength * 0.4f);
+                axes(ConcatTransforms(m_pose[attachment.bone], attachment.local), s.originAxisLength * 0.4f);
         hlmv_gl::glEnd();
         hlmv_gl::glEnable(GL_DEPTH_TEST);
 
@@ -674,10 +674,11 @@ struct ModelRenderer::Impl
         {
             if (m_settings->highlightBone >= 0 && i != size_t(m_settings->highlightBone))
                 continue;
-            const auto clip = m_mvp * Vec4(m_pose[i].column(3).toVector3D(), 1);
-            if (clip.w() > 0)
-                draw((clip.x() / clip.w() + 1) * 0.5f * m_width,
-                     (1 - clip.y() / clip.w()) * 0.5f * m_height, m_mesh.info.bones[i]);
+            Vector4D clip;
+            m_mvp.V4Mul(WithW(m_pose[i].GetOrigin(), 1), clip);
+            if (clip.w > 0)
+                draw((clip.x / clip.w + 1) * 0.5f * m_width,
+                     (1 - clip.y / clip.w) * 0.5f * m_height, m_mesh.info.bones[i]);
         }
     }
 
@@ -781,16 +782,16 @@ struct ModelRenderer::Impl
     // HLMV's StudioModel::SetViewTarget: look 32 units ahead of the "eyes" attachment, or at the camera with
     // Enable Eye Look, deflected by the eyes_updown / eyes_rightleft flex controllers and clamped to the
     // model's max eye deflection.
-    Vec3 eyeViewTarget() const
+    Vector eyeViewTarget() const
     {
         const auto name = std::ranges::find_if(m_mesh.info.attachments, [](const std::string &n) { return vstd::iequals(n, "eyes"); });
         if (name == m_mesh.info.attachments.end())
             return m_eye; // shortcut: no "eyes" attachment, so look at the camera; studiorender keeps its last target
         const auto &attachment = m_mesh.attachments[name - m_mesh.info.attachments.begin()];
-        const auto attToWorld = m_pose[attachment.bone] * attachment.local;
-        Vec3 local = m_settings && m_settings->eyeLook ? attToWorld.inverted().map(m_eye) : Vec3(32, 0, 0);
-        const float distance = local.length();
-        local.normalize();
+        const auto attToWorld = ConcatTransforms(m_pose[attachment.bone], attachment.local);
+        Vector local = m_settings && m_settings->eyeLook ? VectorTransform(m_eye, InverseAffine(attToWorld)) : Vector(32, 0, 0);
+        const float distance = local.Length();
+        local.NormalizeInPlace();
         const auto controller = [&](std::string_view key) {
             const auto &controllers = m_mesh.flex.controllers;
             for (size_t i = 0; i < controllers.size(); ++i)
@@ -802,23 +803,23 @@ struct ModelRenderer::Impl
             return 0.f;
         };
         // AngleVectors(QAngle(updown, rightleft, 0)) forward with x dropped, scaled by local.x^2
-        const float pitch = degreesToRadians(controller("eyes_updown"));
-        const float yaw = degreesToRadians(controller("eyes_rightleft"));
-        local += Vec3(0, std::cos(pitch) * std::sin(yaw), -std::sin(pitch)) * (local.x() * local.x());
-        local.normalize();
+        const float pitch = DEG2RAD(controller("eyes_updown"));
+        const float yaw = DEG2RAD(controller("eyes_rightleft"));
+        local += Vector(0, std::cos(pitch) * std::sin(yaw), -std::sin(pitch)) * (local.x * local.x);
+        local.NormalizeInPlace();
         const float maxDeflection = m_mesh.maxEyeDeflection;
-        if (local.x() < maxDeflection)
+        if (local.x < maxDeflection)
         {
-            const float d2 = local.lengthSquared() - local.x() * local.x();
+            const float d2 = local.LengthSqr() - local.x * local.x;
             if (d2 > 0)
             {
                 const float d = std::sqrt((1 - maxDeflection * maxDeflection) / d2);
-                local = {maxDeflection, local.y() * d, local.z() * d};
+                local = {maxDeflection, local.y * d, local.z * d};
             }
             else
                 local = {1, 0, 0};
         }
-        return attToWorld.map(local * distance);
+        return VectorTransform(local * distance, attToWorld);
     }
 
     // studiorender's R_StudioEyeballPosition for every eyeball (r_studioflex.cpp), as SetEyeMaterialVars hands it
@@ -835,25 +836,25 @@ struct ModelRenderer::Impl
             const auto &eyeball = m_mesh.eyeballs[i];
             const auto &bone = m_pose[eyeball.bone];
             // HLMV's studiorender config: no eye shift, eyes move, no extra eye size.
-            const auto org = bone.map(eyeball.org);
-            auto up = bone.mapVector(eyeball.up);
-            auto forward = (target - org).normalized();
-            auto right = Vec3::crossProduct(forward, up).normalized();
-            forward = (forward + (eyeball.zoffset + eyeball.zoffset) * right).normalized(); // shift N degrees off the target
-            right = Vec3::crossProduct(forward, up).normalized();
-            up = Vec3::crossProduct(right, forward).normalized();
+            const auto org = VectorTransform(eyeball.org, bone);
+            auto up = VectorRotate(eyeball.up, bone);
+            auto forward = (target - org).Normalized();
+            auto right = CrossProduct(forward, up).Normalized();
+            forward = (forward + (eyeball.zoffset + eyeball.zoffset) * right).Normalized(); // shift N degrees off the target
+            right = CrossProduct(forward, up).Normalized();
+            up = CrossProduct(right, forward).Normalized();
             m_eyeForward[i] = forward;
             float scale = 1.0f / eyeball.irisScale;
             if (scale > 0)
                 scale = 1.0f / scale;
             const auto u = right * -scale, v = up * -scale;
             // $eyeorigin is the unshifted eyeball origin; $eyeup is mstudioeyeball_t::up as stored.
-            m_eyeStates[i] = {Vec4(org, 0), Vec4(eyeball.up, 0), Vec4(u, -Vec3::dotProduct(org, u) + 0.5f),
-                              Vec4(v, -Vec3::dotProduct(org, v) + 0.5f)};
+            m_eyeStates[i] = {WithW(org, 0), WithW(eyeball.up, 0), WithW(u, -DotProduct(org, u) + 0.5f),
+                              WithW(v, -DotProduct(org, v) + 0.5f)};
         }
     }
 
-    void setCamera(float yaw, float pitch, float zoom, Vec3 pan)
+    void setCamera(float yaw, float pitch, float zoom, Vector pan)
     {
         m_yaw = std::remainder(yaw, 6.2831853f);
         m_pitch = std::clamp(pitch, -1.55f, 1.55f);
@@ -878,9 +879,9 @@ struct ModelRenderer::Impl
             const auto &attachment = m_mesh.attachments[i];
             if (size_t(attachment.bone) >= m_pose.size())
                 continue;
-            const auto world = m_pose[attachment.bone] * attachment.local;
-            result.attachments.push_back({m_mesh.info.attachments[i], boneName(attachment.bone), world.column(3).toVector3D(),
-                                           world.column(0).toVector3D(), world.column(1).toVector3D(), world.column(2).toVector3D()});
+            const auto world = ConcatTransforms(m_pose[attachment.bone], attachment.local);
+            result.attachments.push_back({m_mesh.info.attachments[i], boneName(attachment.bone), world.GetOrigin(),
+                                           world.GetColumn(FORWARD_AXIS), world.GetColumn(LEFT_AXIS), world.GetColumn(UP_AXIS)});
         }
         result.eyes.reserve(m_mesh.eyeballs.size());
         for (size_t i = 0; i < m_mesh.eyeballs.size() && i < m_eyeForward.size(); ++i)
@@ -888,7 +889,7 @@ struct ModelRenderer::Impl
             const auto &eyeball = m_mesh.eyeballs[i];
             if (size_t(eyeball.bone) >= m_pose.size())
                 continue;
-            result.eyes.push_back({boneName(eyeball.bone), m_pose[eyeball.bone].map(eyeball.org), m_eyeForward[i],
+            result.eyes.push_back({boneName(eyeball.bone), VectorTransform(eyeball.org, m_pose[eyeball.bone]), m_eyeForward[i],
                                    eyeball.radius, eyeball.irisScale});
         }
         result.flexControllers.reserve(m_mesh.flex.controllers.size());
@@ -939,8 +940,8 @@ struct ModelRenderer::Impl
         {
             const auto &mouth = m_mesh.mouths.front();
             const float weight = size_t(mouth.flexdesc) < m_flexWeights.size() ? m_flexWeights[mouth.flexdesc] : 0.f;
-            const auto forward = size_t(mouth.bone) < m_pose.size() ? m_pose[mouth.bone].mapVector(mouth.forward) : mouth.forward;
-            frame.mouth = Vec4(-forward, std::clamp(weight, 0.f, 1.f));
+            const auto forward = size_t(mouth.bone) < m_pose.size() ? VectorRotate(mouth.forward, m_pose[mouth.bone]) : mouth.forward;
+            frame.mouth = WithW(-forward, std::clamp(weight, 0.f, 1.f));
         }
         // The probe quad keeps the program's static camera and lights.
         if (state.shader && m_indexCount)
@@ -959,15 +960,15 @@ struct ModelRenderer::Impl
             if (m_indexCount)
                 attribute(inputs.normal, offsetof(Vertex, normal), 3);
             else
-                program.setAttributeValue(inputs.normal, Vec4{0, 0, 1, 0});
+                program.setAttributeValue(inputs.normal, Vector4D{0, 0, 1, 0});
         }
         if (inputs.tangent >= 0)
             attribute(inputs.tangent, offsetof(Vertex, tangent), 4);
         if (inputs.color >= 0)
-            program.setAttributeValue(inputs.color, Vec4{1, 1, 1, 1});
+            program.setAttributeValue(inputs.color, Vector4D{1, 1, 1, 1});
         for (const int delta : {inputs.delta, inputs.deltaNormal})
             if (delta >= 0)
-                program.setAttributeValue(delta, Vec4{});
+                program.setAttributeValue(delta, Vector4D{0, 0, 0, 0});
         if (m_indexCount)
         {
             m_indices.bind();
@@ -1071,7 +1072,7 @@ struct ModelRenderer::Impl
         }
         if (m_settings && std::exchange(m_settings->centerVerts, false))
         {
-            m_pan = {};
+            m_pan = vec3_origin;
             m_cameraDirty = true;
         }
         if (m_settings && m_settings->fov != m_fov)
@@ -1214,7 +1215,7 @@ struct ModelRenderer::Impl
     MdlMesh m_mesh;
     std::vector<Vertex> m_flexedVertices;
     std::vector<Vertex> m_skinnedVertices;
-    std::vector<Mat4> m_pose; // bone-to-model for the drawn pose
+    std::vector<matrix3x4_t> m_pose; // bone-to-model for the drawn pose
     bool m_geometryDirty = false;
     std::vector<uint32_t> m_drawnVertices; // vertices of the selected submodels, for normal overlays
     std::optional<std::vector<int>> m_drawnFor; // bodygroups m_drawnVertices was built for
@@ -1233,13 +1234,13 @@ struct ModelRenderer::Impl
     float m_pitch = defaultPitch;
     float m_zoom = 1;
     float m_fov = defaultFov;
-    Vec3 m_lightDirection{-1, 0, 0}; // HLMV default lightrot (0, 180, 0).
-    Vec3 m_pan;
-    Mat4 m_mvp;
-    Mat4 m_view; // model to camera; jiggle bones treat camera motion as model motion, like upstream
-    Vec3 m_eye;                   // camera position in model space
+    Vector m_lightDirection{-1, 0, 0}; // HLMV default lightrot (0, 180, 0).
+    Vector m_pan{0, 0, 0};
+    VMatrix m_mvp{g_MatrixIdentity};
+    matrix3x4_t m_view = g_MatrixIdentity; // model to camera; jiggle bones treat camera motion as model motion, like upstream
+    Vector m_eye{0, 0, 0};                   // camera position in model space
     std::vector<EyeState> m_eyeStates; // per MdlMesh::eyeballs, for the current pose and camera
-    std::vector<Vec3> m_eyeForward; // per MdlMesh::eyeballs, the direction updateEyes aimed it (model space)
+    std::vector<Vector> m_eyeForward; // per MdlMesh::eyeballs, the direction updateEyes aimed it (model space)
     GLsizei m_indexCount = 0;
     std::vector<std::unique_ptr<RenderProgram>> m_programs;
     std::vector<int> m_materialProgram; // program index per MDL texture
@@ -1257,7 +1258,10 @@ struct ModelRenderer::Impl
     int m_materialRevision = 0;                // ViewportSettings::materialRevision applied
 };
 ModelRenderer::ModelRenderer(Options options, MdlMesh mesh, ViewportSettings *settings)
-    : d(std::make_unique<Impl>(std::move(options), std::move(mesh), settings)) {}
+    : d(std::make_unique<Impl>(std::move(options), std::move(mesh), settings))
+{
+    InitHlmvMath();
+}
 
 ModelRenderer::~ModelRenderer()
 {
@@ -1304,7 +1308,7 @@ bool ModelRenderer::animating() const { return d->m_materialClock.has_value() &&
 std::optional<int> ModelRenderer::exitCode() const { return d->m_exitCode; }
 bool ModelRenderer::drag(Drag mode, float dx, float dy) { return d->drag(mode, dx, dy); }
 bool ModelRenderer::wheel(float delta) { return d->wheel(delta); }
-void ModelRenderer::setCamera(float yaw, float pitch, float zoom, Vec3 pan) { d->setCamera(yaw, pitch, zoom, pan); }
+void ModelRenderer::setCamera(float yaw, float pitch, float zoom, Vector pan) { d->setCamera(yaw, pitch, zoom, pan); }
 ViewportInspection::Camera ModelRenderer::camera() const { return d->camera(); }
 ViewportInspection ModelRenderer::inspect() const { return d->inspect(); }
 void ModelRenderer::boneLabels(const std::function<void(float, float, std::string_view)> &draw) const { d->boneLabels(draw); }

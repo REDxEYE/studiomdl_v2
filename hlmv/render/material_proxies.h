@@ -38,9 +38,9 @@ public:
     int intValue(const char *key) const;
     bool writes(const char *key) const; // does a running proxy target `key`
     // Value a proxy wrote to `key` (case-insensitive): scalars replicated to xyzw; vectors as xyz (w = 1 below size 4).
-    std::optional<Vec4> value(const char *key) const;
-    // Same layout as VMatrix: row-major, UV translation in column 3.
-    std::optional<Mat4> transform(const char *key) const;
+    std::optional<Vector4D> value(const char *key) const;
+    // VMatrix layout: row-major, UV translation in column 3.
+    std::optional<VMatrix> transform(const char *key) const;
     std::optional<float> alpha() const; // a proxy-written `$alpha`
     // "proxy:<Name>[ (reason)]", one per unsupported or skipped proxy.
     const std::vector<std::string> &unsupported() const { return m_unsupported; }
@@ -51,9 +51,9 @@ private:
     {
         std::string name; // lower case
         enum Type { Undefined, Scalar, Vec, Matrix } type = Undefined;
-        Vec4 v;
+        Vector4D v{0, 0, 0, 0};
         int size = 0; // Vec components
-        Mat4 m;
+        VMatrix m;
         bool written = false;
     };
     struct In
@@ -84,10 +84,10 @@ private:
     void build(KeyValues &block, const std::function<int(const std::string &)> &frameCount);
     float number(const In &in) const;
     float scalarOf(int var) const;
-    Vec4 vecOf(int var, int size) const;
+    Vector4D vecOf(int var, int size) const;
     Kind kindOf(const Step &s) const;
     void setScalar(const Step &s, float value);
-    void setVec(const Step &s, Vec4 value, int size);
+    void setVec(const Step &s, Vector4D value, int size);
     void run(const Step &s, float time);
     float random();
 

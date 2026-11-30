@@ -35,14 +35,14 @@ RenderColor ColorOf(const QJsonValue &value, RenderColor fallback)
     return {channel(0), channel(1), channel(2)};
 }
 
-Vec3 VectorOf(const QJsonValue &value, Vec3 fallback)
+Vector VectorOf(const QJsonValue &value, Vector fallback)
 {
     const auto xyz = value.toArray();
-    return xyz.size() == 3 ? Vec3(float(xyz[0].toDouble()), float(xyz[1].toDouble()), float(xyz[2].toDouble()))
+    return xyz.size() == 3 ? Vector(float(xyz[0].toDouble()), float(xyz[1].toDouble()), float(xyz[2].toDouble()))
                            : fallback;
 }
 
-QJsonArray Json(Vec3 v) { return {v.x(), v.y(), v.z()}; }
+QJsonArray Json(Vector v) { return {v.x, v.y, v.z}; }
 QJsonObject Json(const ViewportInspection &frame)
 {
     const auto &c = frame.camera;
@@ -319,7 +319,7 @@ QJsonObject IpcViewer::Camera(const QJsonObject &request)
     auto &control = Control();
     const auto camera = control.camera();
     const auto radians = [&](const char *key, float fallback) {
-        return request.contains(key) ? degreesToRadians(float(request.value(key).toDouble())) : fallback;
+        return request.contains(key) ? DEG2RAD(float(request.value(key).toDouble())) : fallback;
     };
     control.setCamera(radians("yaw", camera.yaw), radians("pitch", camera.pitch),
                       float(request.value("zoom").toDouble(camera.zoom)), VectorOf(request.value("pan"), camera.pan));

@@ -13,13 +13,15 @@ struct ViewportSettings;
 class StudioAnimation;
 class QOpenGLWidget;
 class QDoubleSpinBox;
-class QFormLayout;
 class QCheckBox;
 class QComboBox;
 class QGroupBox;
 class QLabel;
 class QListWidget;
 class QPushButton;
+class QtFlexPanel;
+class QtModelPanel;
+class QtQcForm;
 
 class CBoneControlWindow : public mxWindow
 {
@@ -151,55 +153,11 @@ private:
     void SetupMatVarWindow(mxTab *pTab);
     void SetupSubmodelWindow(mxTab *pTab);
     void SetupCompileWindow(mxTab *pTab);
-    void UpdateIKRuleWindow();
-    void BuildIKRuleQCString();
-    void BuildEventQCString();
-    void SetFlexController(size_t index, float value) const; // value in controller units, like StudioModel::SetFlexController
-    void UpdateFlexSliders();
-    void UpdateFlexPage();
-
-    int32_t FlexIndex(int32_t slot) const; // controller shown by slider `slot` on the current page, or -1
-    void SetBodypart(int part);
-    void UpdateBodyInfo();
-    std::vector<FlexController> m_flexControllers;
-    MdlInfo m_info;          // loaded model's header data, for the Model tab
-    int m_materialCount = 0;
-    // Materials tab: the VMT each MDL texture reads, what the viewport reported when building it, and the edits.
-    MaterialEditor m_materialEditor;
-    std::vector<std::string> m_paramKeys; // cMaterialParamList rows, lower-case
-    int SelectedMaterial() const;
-    std::vector<int> TargetMaterials() const; // the selected material, or all with "Affect all loaded materials"
-    std::string SelectedParam() const;
-    void SetMaterialParam(const std::vector<int> &materials, const std::string &key, const std::optional<std::string> &value);
-    void FillMaterialParams(const std::string &select = {});
-    void UpdateMaterialParamRows();
-    void ShowMaterialParamEditor();
-    void SyncMaterials();
+    QtQcForm *m_sequencePanel = nullptr;
+    QtQcForm *m_materialsPanel = nullptr;
     // Sequence tab (upstream ControlPanel sequence helpers)
     StudioAnimation *anim() const;
-    void initSequenceChoices(int onlySlot = -1);
     void initBoneControllers();
-
-    int64_t GetSequenceForSelection(int64_t slot, int64_t selection) const;
-
-    int64_t GetSelectionForSequence(int64_t slot, int64_t sequence) const;
-    void setSequence(int sequence);
-    void setOverlaySequence(int num, int sequence, float weight);
-    void showActivityModifiers(int sequence);
-    int getFrameSelection() const;
-    void setFrame(float frame);
-    void updateFrameSelection();
-    void updateFrameSlider();
-    void setSpeedScale(float scale);
-    void updateSpeedScale();
-    void setBlend(int index, float value);
-    void updateGroundSpeed();
-    void SaveSelectedSequences();
-    void RestoreSelectedSequences();
-    std::vector<int> m_selectionToSequence[MAX_SEQUENCES], m_sequenceToSelection[MAX_SEQUENCES];
-    int m_savedSequences[MAX_SEQUENCES] = {};
-    float m_savedWeights[MAX_SEQUENCES] = {};
-    SequenceListOptions m_sequenceOptions;
     void redraw() override;
 
     ViewportSettings &m_settings;
@@ -210,46 +168,26 @@ private:
 
     // Render
     mxWindow *wRender = nullptr;
-    mxChoice *cRenderMode = nullptr, *cbBoneWeightInspectIndex = nullptr, *cHighlightBone = nullptr;
+    mxChoice *cbBoneWeightInspectIndex = nullptr, *cHighlightBone = nullptr;
     mxChoice *cDrawHitBoxSet = nullptr, *cDrawHitBoxNumber = nullptr, *cIncludedModels = nullptr;
     mxLabel *lblBoneWeightInspectValues = nullptr;
-    mxCheckBox *cbGround = nullptr, *cbMovement = nullptr, *cbBackground = nullptr, *cbHitBoxes = nullptr;
+    mxCheckBox *cbGround = nullptr, *cbMovement = nullptr, *cbBackground = nullptr;
     mxCheckBox *cbSequenceBoxes = nullptr, *cbShadow = nullptr, *cbSoftwareSkin = nullptr, *cbOverbright2 = nullptr;
-    mxCheckBox *cbAttachments = nullptr, *cbBones = nullptr, *cbNormals = nullptr, *cbTangentFrame = nullptr;
-    mxCheckBox *cbOverlayWireframe = nullptr, *cbSpecular = nullptr, *cbNormalMap = nullptr, *cbDisplacementMap = nullptr;
+    mxCheckBox *cbNormalMap = nullptr, *cbDisplacementMap = nullptr;
     mxCheckBox *cbRunIK = nullptr, *cbEnableHead = nullptr, *cbIllumPosition = nullptr, *cbPlaySounds = nullptr;
-    mxCheckBox *cbShowOriginAxis = nullptr;
-    mxSlider *leOriginAxisLength = nullptr;
-    mxLineEdit *leFOV = nullptr;
-
-    // Sequence
-    mxChoice *cSequence[MAX_SEQUENCES] = {};
-    mxSlider *slSequence[MAX_SEQUENCES] = {};
-    mxRadioButton *rbFrameSelection[MAX_SEQUENCES] = {};
-    mxLineEdit *leSequenceFilter[MAX_SEQUENCES] = {};
-    mxLabel *laGroundSpeed = nullptr, *laFPS = nullptr, *laBlendAmount = nullptr, *laBlendTime = nullptr;
-    mxChoice *cPoseParameter[NUM_POSEPARAMETERS] = {};
-    mxSlider *slPoseParameter[NUM_POSEPARAMETERS] = {};
-    mxLineEdit *lePoseParameter[NUM_POSEPARAMETERS] = {};
-    mxSlider *slSpeedScale = nullptr, *slBlendTime = nullptr;
-    mxChoice *cActivityModifiers = nullptr;
 
     // Model
-    mxChoice *cBodypart = nullptr, *cSubmodel = nullptr, *cBodyGroupPreset = nullptr, *cController = nullptr;
+    QtModelPanel *m_modelPanel = nullptr;
+    mxChoice *cBodyGroupPreset = nullptr, *cController = nullptr;
     mxSlider *slController = nullptr;
-    mxLabel *lModelInfo1 = nullptr, *lModelInfo2 = nullptr, *lModelInfo3 = nullptr, *lModelInfo4 = nullptr, *lLODMetric = nullptr;
-    mxChoice *cSkin = nullptr, *cMaterials = nullptr, *cLODChoice = nullptr;
+    mxLabel *lModelInfo3 = nullptr, *lModelInfo4 = nullptr, *lLODMetric = nullptr;
+    mxChoice *cMaterials = nullptr, *cLODChoice = nullptr;
     mxCheckBox *cbAutoLOD = nullptr;
     mxLineEdit *leLODSwitch = nullptr;
     mxListBox *cMessageList = nullptr, *cShaderUsed = nullptr;
-    mxButton *m_bExploreToMaterial = nullptr, *m_bRandomizeWeaponModuleSlots = nullptr;
+    mxButton *m_bExploreToMaterial = nullptr;
 
-    // Flex: pages of NUM_FLEX_SLIDERS controllers instead of upstream's per-slider controller dropdowns
-    mxLabel *lFlex[NUM_FLEX_SLIDERS] = {};
-    mxSlider *slFlexScale[NUM_FLEX_SLIDERS] = {};
-    mxLabel *lFlexPage = nullptr;
-    mxButton *bFlexPrev = nullptr, *bFlexNext = nullptr;
-    int m_flexPage = 0;
+    QtFlexPanel *m_flexPanel = nullptr;
 
     // Physics
     mxLineEdit *leMass = nullptr;
@@ -276,37 +214,7 @@ private:
     CAttachmentsWindow *m_pAttachmentsWindow = nullptr;
     CJiggleWindow *m_pJiggleWindow = nullptr;
 
-    // IKRule
-    mxChoice *cIKChain = nullptr, *cIKType = nullptr, *cIKTouch = nullptr, *cIKUsing = nullptr;
-    mxLabel *lIKTouch = nullptr, *lIKAttachment = nullptr;
-    mxLineEdit *leIKAttachment = nullptr;
-    mxCheckBox *cbIKRangeToggle = nullptr, *cbIKContactToggle = nullptr;
-    mxLineEdit2 *leIKRangeStart = nullptr, *leIKRangePeak = nullptr, *leIKRangeTail = nullptr, *leIKRangeEnd = nullptr;
-    mxLineEdit2 *leIKContactFrame = nullptr, *leIKQCString = nullptr;
-
-    // Events
-    mxLineEdit2 *leEventSoundFrame = nullptr, *leEventQCString = nullptr;
-    mxListBox *lbEventSoundName = nullptr, *lbEventHistory = nullptr;
-    mxLabel *lEventSequence = nullptr;
-
-    // Materials
-    mxListBox *cMaterialList = nullptr, *cMaterialParamList = nullptr;
-    mxLineEdit2 *leMaterialParamText = nullptr;
-    mxLabel *lblMatrixRotation = nullptr, *lblMatrixScaleX = nullptr, *lblMatrixScaleY = nullptr;
-    mxLabel *lblMatrixTranslateX = nullptr, *lblMatrixTranslateY = nullptr;
-    mxSlider *slMaterialParamMatrixSliderRotation = nullptr, *slMaterialParamMatrixSliderScaleX = nullptr;
-    mxSlider *slMaterialParamMatrixSliderScaleY = nullptr, *slMaterialParamMatrixSliderTranslateX = nullptr;
-    mxSlider *slMaterialParamMatrixSliderTranslateY = nullptr, *slMaterialParamFloat = nullptr;
-    mxButton *bMaterialParamColor = nullptr, *bMaterialParamLoad = nullptr, *bMaterialParamCopyToClipboard = nullptr;
-    mxCheckBox *cbMaterialParamMultiEdit = nullptr, *cbMaterialParamBool = nullptr;
-    mxChoice *cMaterialParamType = nullptr, *cMaterialNewParamType = nullptr;
-    mxLineEdit *leMaterialParamName = nullptr;
-    mxButton *bMaterialParamAdd = nullptr, *bMaterialParamRemove = nullptr, *bMaterialRevert = nullptr, *bMaterialSync = nullptr;
-    mxLabel *lMaterialParamType = nullptr, *lMaterialStatus = nullptr;
-    QFormLayout *m_materialParamForm = nullptr;
-    QWidget *wMaterialParamComponents = nullptr;   // component spin boxes (+ colour picker) of Vec2/Vec3/Color
-    QDoubleSpinBox *sbMaterialParamComponents[3] = {};
-    QLineEdit *leMaterialParamFilter = nullptr;
+    QtQcForm *m_ikRule = nullptr;
 
     // Submodels
     mxButton *bSubmodelAdd = nullptr, *bSubmodelAddSteam = nullptr, *bSubmodelRemoveAll = nullptr, *bSubmodelRemoveSelected = nullptr;

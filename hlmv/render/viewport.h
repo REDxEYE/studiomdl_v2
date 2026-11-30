@@ -66,15 +66,15 @@ struct ViewportInspection
 {
     struct Camera {
         float yaw, pitch, zoom, fov;
-        Vec3 pan, eye, target;
+        Vector pan, eye, target;
     } camera;
     struct Attachment {
         std::string name, bone;
-        Vec3 origin, x, y, z;
+        Vector origin, x, y, z;
     };
     struct Eye {
         std::string bone;
-        Vec3 origin, forward;
+        Vector origin, forward;
         float radius, irisScale;
     };
     struct Flex {
@@ -87,7 +87,7 @@ struct ViewportInspection
     float maxEyeDeflection;
     int bones;
     std::vector<std::string> materials;
-    std::optional<Vec3> eyeTarget;
+    std::optional<Vector> eyeTarget;
 };
 
 // Owns the model and GPU resources, not the window or context. The host makes a desktop
@@ -115,7 +115,7 @@ public:
     bool drag(Drag mode, float dx, float dy);
     bool wheel(float angleDelta);
     // Yaw and pitch are radians, pan is in model units.
-    void setCamera(float yaw, float pitch, float zoom, Vec3 pan);
+    void setCamera(float yaw, float pitch, float zoom, Vector pan);
     ViewportInspection::Camera camera() const;
     ViewportInspection inspect() const;
     void boneLabels(const std::function<void(float, float, std::string_view)> &draw) const;
