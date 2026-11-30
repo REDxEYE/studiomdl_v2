@@ -5479,11 +5479,9 @@ void RemoveDuplicateAttachments(StudioMdlState &ctx) {
                 continue;
             }
 
-            // Delete attachment j by shifting j+1 to the end down overtop of j
+            // Replace the duplicate with the last attachment before shrinking.
             ctx.bones.attachments[j] = ctx.bones.attachments.back();
             ctx.bones.attachments.pop_back();
-            Q_memcpy(&(ctx.bones.attachments[j]), &(ctx.bones.attachments[j + 1]),
-                     (ctx.bones.attachments.size() - j - 1) * sizeof(s_attachment_t));
         }
     }
 }
