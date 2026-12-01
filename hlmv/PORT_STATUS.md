@@ -119,8 +119,12 @@ playback, **M** model data (`render/mdl_mesh.cpp`), **P** physics (.phy), **S** 
 
 | Item | Status | Needs | Notes |
 |---|---|---|---|
-| Flex sliders and controller choices, Reset/Random/Zero/One | Done | | CPU flex; wrinkle maps ignored |
-| `eyes_convergence` (Qt and wxWidgets) | Done | | Changes gaze target distance like SFM; centered is neutral. Available on models with eyeballs and an `eyes` attachment. |
+| Flex sliders and controller choices, Reset/Random/Zero/One | Done | | GPU morphs and skinning on OpenGL 3.1+, software fallback. Signed wrinkles blend compress/stretch color and normal maps on Phong materials. |
+
+## Eyes tab
+
+Qt and wxWidgets show horizontal look, vertical look and convergence in a separate tab. **Reset eyes**
+restores all three to neutral without changing facial flexes. Convergence requires eyeballs and an `eyes` attachment.
 
 ## Physics, Cloth tabs
 
