@@ -83,9 +83,7 @@ private:
         const auto text = ToQt(name);
         label->setText(text);
         label->setToolTip(text);
-        slider->setToolTip(name == "eyes_convergence"
-                               ? QStringLiteral("Eye convergence: −45° to +45°; center is neutral")
-                               : QStringLiteral("Flex Scale"));
+        slider->setToolTip(QStringLiteral("Flex Scale"));
         slider->setAccessibleName(text);
         const QSignalBlocker block(slider);
         slider->setValue(qRound(value * Ticks));
@@ -243,6 +241,7 @@ ControlPanel::ControlPanel(mxWindow* parent, ViewportSettings &settings)
     SetupSequenceWindow(tab);
     SetupBodyWindow(tab);
     SetupFlexWindow(tab);
+    SetupEyesWindow(tab);
     SetupPhysicsWindow(tab);
     SetupSoftbodyWindow(tab);
     SetupBoneControlWindow(tab);
@@ -821,6 +820,7 @@ public:
     std::optional<SequencePanel> sequence;
     std::optional<MaterialPanel> materials;
     std::optional<JigglePanel> jiggle;
+    std::optional<EyesPanel> eyes;
 
 private:
     QWidget *Row(QcCell cell, const char *label)
@@ -837,6 +837,12 @@ private:
     QGridLayout *m_grid = new QGridLayout(this);
     QTabWidget *m_book = nullptr;
 };
+
+void ControlPanel::SetupEyesWindow(mxTab *tabs) {
+    m_eyesPanel = new QtQcForm(this);
+    m_eyesPanel->eyes.emplace(*m_eyesPanel, [this] { redraw(); });
+    AddScrollableTab(tabs, m_eyesPanel, "Eyes");
+}
 
 void ControlPanel::SetupSequenceWindow(mxTab *tabs) {
     m_sequencePanel = new QtQcForm(this);
@@ -1060,7 +1066,9 @@ void ControlPanel::OnLoadModel(const MdlMesh &mesh, const QString &path) {
     m_pAttachmentsWindow->OnLoadModel(info);
     m_jigglePanel->jiggle->Load(FromQt(path), info.bones, &m_settings);
 
-    m_flexPanel->Load(FlexPanelData(mesh), &m_settings);
+    auto flex = FlexPanelData(mesh);
+    m_eyesPanel->eyes->Load(flex, &m_settings);
+    m_flexPanel->Load(std::move(flex), &m_settings);
 }
 
 StudioAnimation* ControlPanel::anim() const {
@@ -1102,6 +1110,7 @@ void ControlPanel::OnUnloadModel() {
     m_materialsPanel->materials->Unload();
     m_jigglePanel->jiggle->Load({}, {}, nullptr);
     m_flexPanel->Load({}, nullptr);
+    m_eyesPanel->eyes->Load({}, nullptr);
 }
 
 int ControlPanel::handleEvent(mxEvent* event) {

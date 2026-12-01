@@ -107,6 +107,7 @@ private:
     void SetupSequenceWindow(mxTab *pTab);
     void SetupBodyWindow(mxTab *pTab);
     void SetupFlexWindow(mxTab *pTab);
+    void SetupEyesWindow(mxTab *pTab);
     void SetupPhysicsWindow(mxTab *pTab);
     void SetupSoftbodyWindow(mxTab *pTab);
     void SetupBoneControlWindow(mxTab *pTab);
@@ -152,6 +153,7 @@ private:
     mxButton *m_bExploreToMaterial = nullptr;
 
     QtFlexPanel *m_flexPanel = nullptr;
+    QtQcForm *m_eyesPanel = nullptr;
 
     // Physics
     mxLineEdit *leMass = nullptr;

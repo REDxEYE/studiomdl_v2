@@ -395,9 +395,7 @@ private:
         label->SetLabelText(text);
         label->SetToolTip(text);
         slider->SetName(text);
-        slider->SetToolTip(name == "eyes_convergence"
-                               ? wxString::FromUTF8("Eye convergence: −45° to +45°; center is neutral")
-                               : wxString("Flex Scale"));
+        slider->SetToolTip("Flex Scale");
         slider->SetValue(wxRound(value * Ticks));
         slider->Enable(enabled);
     }
@@ -729,6 +727,7 @@ public:
     std::optional<SequencePanel> sequence;
     std::optional<MaterialPanel> materials;
     std::optional<JigglePanel> jiggle;
+    std::optional<EyesPanel> eyes;
 
 private:
     static wxString Utf8(std::string_view text)
@@ -838,6 +837,9 @@ public:
         tabs->AddPage(model, "Model", true);
         m_flexPanel = new WxFlexPanel(tabs, [this] { m_viewport->Refresh(false); });
         tabs->AddPage(m_flexPanel, "Flex");
+        m_eyesPanel = new WxQcForm(tabs);
+        m_eyesPanel->eyes.emplace(*m_eyesPanel, [this] { m_viewport->Refresh(false); });
+        tabs->AddPage(m_eyesPanel, "Eyes");
         m_bonesTab = new WxQcForm(tabs);
         m_boneChoice = m_bonesTab->AddChoice({0, 0}, "Bone", [this](int selected) {
             if (auto *settings = m_viewport->Settings()) {
@@ -920,7 +922,7 @@ public:
             const auto *page = tabs->GetCurrentPage();
             const int height = page == m_flexPanel ? std::clamp(GetClientSize().y / 2, 180, 380)
                              : page == m_jigglePanel ? std::clamp(GetClientSize().y / 2, 180, 395)
-                             : page == m_materialsPanel ? 308 : 180;
+                             : page == m_materialsPanel ? 308 : page == m_eyesPanel ? 210 : 180;
             tabs->SetMinSize(wxSize(-1, height));
         };
         tabs->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this, tabs, fitTabs](wxBookCtrlEvent &event) {
@@ -986,6 +988,7 @@ public:
             m_jigglePanel->jiggle->Load(modelPath, std::move(model.bones), m_viewport->Settings());
             m_modelPanel->Load(std::move(model.model), m_viewport->Settings());
             m_renderPanel->Enable();
+            m_eyesPanel->eyes->Load(model.flex, m_viewport->Settings());
             m_flexPanel->Load(std::move(model.flex), m_viewport->Settings());
             m_path = path;
             for (int id : m_modelItems)
@@ -1040,6 +1043,7 @@ private:
     WxQcForm *m_sequencePanel;
     wxSlider *m_frame;
     WxFlexPanel *m_flexPanel;
+    WxQcForm *m_eyesPanel;
     WxQcForm *m_bonesTab;
     QcFormView::ChoiceField m_boneChoice;
     WxRenderPanel *m_renderPanel;

@@ -45,6 +45,7 @@ MdlMesh LoadViewerModel(std::string_view path, ViewportSettings &settings,
     settings.hitboxSets = mesh.hitboxSets;
     settings.gizmoBone = -1;
     ResetViewerFlex(settings, mesh.flex.controllers);
+    settings.eyeConvergence = 0.f;
     settings.materialEdits.assign(mesh.textures.size(), {});
     ++settings.materialRevision;
     return mesh;
