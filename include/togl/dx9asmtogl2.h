@@ -9,6 +9,7 @@
 #include "tier1/utlstring.h"
 
 class CUtlBuffer;
+namespace togl { struct ShaderAst; }
 
 // The ported translator keeps Valve's integer names; this SDK only has the <cstdint> ones
 using int32 = int32_t;
@@ -20,9 +21,6 @@ using uint32 = uint32_t;
 #define SAMPLER_TYPE_CUBE	1
 #define SAMPLER_TYPE_3D		2
 #define SAMPLER_TYPE_UNUSED	3
-
-#define DISASM_OK      0
-#define DISASM_ERROR   1
 
 #define MAX_SHADER_CONSTANTS	512
 
@@ -56,9 +54,9 @@ using uint32 = uint32_t;
 class D3DToGL
 {
 private:
-	// Pointers for dwToken stream management
-	uint32* m_pdwBaseToken;
-	uint32* m_pdwNextToken;
+	// Operand cursor for the current AST instruction only.
+	const uint32* m_pdwNextToken;
+	const uint32* m_pdwEndToken;
 
 	// Vertex shader or pixel shader, and version (necessary because some opcodes alias)
 	bool m_bVertexShader;
@@ -162,7 +160,7 @@ private:
 	int m_nFinalAssignmentsBufSize;
 
 	// Recorded positions for debugging.
-	uint32* m_pRecordedInputTokenStart;
+	const uint32* m_pRecordedInputTokenStart;
 	int m_nRecordedParamCodeStrlen;
 	int m_nRecordedALUCodeStrlen;
 	int m_nRecordedAttribCodeStrlen;
@@ -182,7 +180,6 @@ private:
 	// Utilities to aid in decoding token stream
 	uint32 GetNextToken( void );
 	void SkipTokens( uint32 numToSkip );
-	uint32 Opcode( uint32 dwToken );
 	uint32 OpcodeSpecificData( uint32 dwToken );
 	uint32 TextureType ( uint32 dwToken );
 	uint32 GetRegType( uint32 dwRegToken );
@@ -248,7 +245,8 @@ private:
 public:
 	D3DToGL();
 
-	int TranslateShader( uint32* code, CUtlBuffer *pBufDisassembledCode, bool *bVertexShader, uint32 options, int32 nShadowDepthSamplerMask, uint32 nCentroidMask, char *debugLabel );
+	void EmitGlsl( const togl::ShaderAst &shader, CUtlBuffer *output, uint32 options, int32 shadowSamplerMask,
+	               uint32 centroidMask, const char *debugLabel );
 };
 
 

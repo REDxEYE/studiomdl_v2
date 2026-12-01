@@ -19,6 +19,7 @@
 #include "tier1/utlbuffer.h"
 #include "togl/dx9asmtogl2.h"
 #include "togl/vcs.h"
+#include "shader_ast.h"
 
 
 namespace
@@ -30,7 +31,6 @@ constexpr uint32_t BLOCK_LZMA = 0x40000000;
 constexpr uint32_t BLOCK_UNCOMPRESSED = 0x80000000;
 constexpr uint32_t BLOCK_SIZE_MASK = 0x3fffffff;
 constexpr uint32_t MAX_UNPACKED_BLOCK_SIZE = 1 << 17; // MAX_SHADER_UNPACKED_BLOCK_SIZE
-constexpr uint32_t D3D_END_TOKEN = 0x0000ffff;
 constexpr int MAX_TRANSLATION_SIZE = 500000; // dxabstract.cpp uses this for vertex shaders, 50000 for pixel shaders
 
 // ShaderHeader_t (version 5/6) and ShaderHeader_t_v4 share this layout; the sixth field differs
@@ -184,35 +184,37 @@ public:
 			return;
 		if ( byteCode.size() < 8 || byteCode.size() % 4 != 0 )
 			throw VcsError( "invalid D3D shader size" );
-		// Aligned copy; the translator reads tokens until the end token, so it has to be there
+		// Copy packed archive bytes to aligned words; AST nodes borrow this storage for one translation.
 		std::vector<uint32_t> tokens( byteCode.size() / 4 );
 		std::memcpy( tokens.data(), byteCode.data(), tokens.size() * 4 );
-		if ( byteCode.size() % 4 != 0 || tokens.empty() || tokens.back() != D3D_END_TOKEN )
-		{
-			std::println( stderr, "{} s{} d{}: bytecode is not a D3D9 shader", m_name, staticCombo, dynamicCombo );
-			++m_stats.failed;
-			return;
-		}
-
-		const bool pixelShader = ( tokens[0] & 0xffff0000 ) == 0xffff0000;
-		// Clients can enable the sRGB write suffix when rendering into a linear framebuffer.
-		if ( m_result && ((tokens[0] >> 16) != 0xffff && (tokens[0] >> 16) != 0xfffe) )
-			throw VcsError( "invalid D3D shader version token" );
-		const uint32_t options = pixelShader
-			? D3DToGL_OptionUseEnvParams | D3DToGL_OptionSRGBWriteSuffix
-			: D3DToGL_OptionUseEnvParams | D3DToGL_OptionDoFixupZ | D3DToGL_OptionDoFixupY | D3DToGL_OptionDoUserClipPlanes |
-				  D3DToGL_OptionGenerateBoneUniformBuffer;
-		const int shadowMask = pixelShader ? ShadowDepthSamplerMaskFromName( m_name.c_str() ) : -1;
-		const uint32_t centroidMask = CentroidMaskFromName( pixelShader, m_name.c_str() );
-		std::string label = std::format( "{} {}-combo s{} d{}", m_name, pixelShader ? "ps" : "vs", staticCombo, dynamicCombo );
-
 		CUtlBuffer glsl( 1000, MAX_TRANSLATION_SIZE, CUtlBuffer::TEXT_BUFFER );
 		glsl.EnsureCapacity( MAX_TRANSLATION_SIZE );
 		bool vertexShader = false;
-		D3DToGL translator;
+		std::string label;
 		try
 		{
-			translator.TranslateShader( tokens.data(), &glsl, &vertexShader, options, shadowMask, centroidMask, label.data() );
+			auto shader = togl::DecodeShader( tokens );
+			togl::OptimizeShader( shader );
+			vertexShader = shader.stage == togl::ShaderStage::Vertex;
+			label = std::format( "{} {}-combo s{} d{}", m_name, vertexShader ? "vs" : "ps", staticCombo, dynamicCombo );
+			// Clients can enable the sRGB suffix when rendering into a linear framebuffer.
+			const uint32_t options = vertexShader
+				? D3DToGL_OptionUseEnvParams | D3DToGL_OptionDoFixupZ | D3DToGL_OptionDoFixupY |
+					D3DToGL_OptionDoUserClipPlanes | D3DToGL_OptionGenerateBoneUniformBuffer
+				: D3DToGL_OptionUseEnvParams | D3DToGL_OptionSRGBWriteSuffix;
+			const int shadowMask = vertexShader ? -1 : ShadowDepthSamplerMaskFromName( m_name.c_str() );
+			const uint32_t centroidMask = CentroidMaskFromName( !vertexShader, m_name.c_str() );
+			D3DToGL().EmitGlsl( shader, &glsl, options, shadowMask, centroidMask, label.c_str() );
+		}
+		catch ( const togl::ShaderAstError &error )
+		{
+			if ( label.empty() )
+				label = std::format( "{} combo s{} d{}", m_name, staticCombo, dynamicCombo );
+			if ( m_result )
+				throw VcsError( label + ": " + error.what() );
+			std::println( stderr, "{}: {}", label, error.what() );
+			++m_stats.failed;
+			return;
 		}
 		// Fatal tier0 errors become normal lookup errors for runtime callers.
 		catch ( const Plat_ExitException & )

@@ -10,6 +10,7 @@
 #include "tier1/strtools.h"
 #include "tier1/utlbuffer.h"
 #include "togl/dx9asmtogl2.h"
+#include "shader_ast.h"
 
 // From the CS:GO materialsystem/IShader.h; the bone slots only matter with D3DToGL_OptionGenerateBoneUniformBuffer
 #define DXABSTRACT_VS_PARAM_SLOTS 256
@@ -377,19 +378,16 @@ D3DToGL::D3DToGL()
 
 uint32 D3DToGL::GetNextToken( void )
 {
-	uint32 dwToken = *m_pdwNextToken;
-	m_pdwNextToken++;
-	return dwToken;
+	if ( m_pdwNextToken == m_pdwEndToken )
+		throw togl::ShaderAstError( "truncated instruction operands" );
+	return *m_pdwNextToken++;
 }
 
 void D3DToGL::SkipTokens( uint32 numToSkip )
 {
+	if ( numToSkip > size_t( m_pdwEndToken - m_pdwNextToken ) )
+		throw togl::ShaderAstError( "truncated instruction operands" );
 	m_pdwNextToken += numToSkip;
-}
-
-uint32 D3DToGL::Opcode( uint32 dwToken )
-{
-	return ( dwToken & D3DSI_OPCODE_MASK );
 }
 
 uint32 D3DToGL::OpcodeSpecificData (uint32 dwToken)
@@ -928,7 +926,7 @@ void D3DToGL::PrintUsageAndIndexToString( uint32 dwToken, char* strUsageUsageInd
 
 uint32 D3DToGL::GetRegType( uint32 dwRegToken )
 {
-	return ( ( dwRegToken & D3DSP_REGTYPE_MASK2 ) >> D3DSP_REGTYPE_SHIFT2 ) | ( ( dwRegToken & D3DSP_REGTYPE_MASK ) >> D3DSP_REGTYPE_SHIFT );
+	return togl::RegisterOperand{dwRegToken}.type();
 }
 
 void D3DToGL::PrintIndentation( char *pBuf, int nBufLen )
@@ -1047,10 +1045,10 @@ CUtlString D3DToGL::FixGLSLSwizzle( const char *pDestRegisterName, const char *p
 	return szFixedSrcRegister;
 }
 
-// Weird encoding...bits are split apart in the dwToken
+// Decode the split D3D register-file field.
 inline uint32 GetRegTypeFromToken( uint32 dwToken )
 {
-	return ( ( dwToken & D3DSP_REGTYPE_MASK2 ) >> D3DSP_REGTYPE_SHIFT2 ) | ( ( dwToken & D3DSP_REGTYPE_MASK ) >> D3DSP_REGTYPE_SHIFT );
+	return togl::RegisterOperand{dwToken}.type();
 }
 
 void D3DToGL::FlagIndirectRegister( uint32 dwToken, int *pARLDestReg )
@@ -3117,20 +3115,11 @@ void D3DToGL::InsertMoveFromAddressRegister( CUtlBuffer *pCode, int nARLComp0, i
 }
 
 
-//------------------------------------------------------------------------------
-// TranslateShader()
-//
-// This is the main function that the outside world sees.  A pointer to the
-// uint32 stream returned from the D3DX compile routine is parsed and used
-// to write human-readable asm code into the character array pointed to by
-// pDisassembledCode.  An error code is returned.
-//------------------------------------------------------------------------------
-
-
-int D3DToGL::TranslateShader( uint32* code, CUtlBuffer *pBufDisassembledCode, bool *bVertexShader, uint32 options, int32 nShadowDepthSamplerMask, uint32 nCentroidMask, char *debugLabel )
+// GLSL lowering and emission. The decoder and optimizer are independent of this backend.
+void D3DToGL::EmitGlsl( const togl::ShaderAst &shader, CUtlBuffer *output, uint32 options,
+                        int32 nShadowDepthSamplerMask, uint32 nCentroidMask, const char *debugLabel )
 {
-	CUtlString sLine, sParamName;
-	uint32 i, dwToken, nInstruction, nNumTokensToSkip;
+	uint32 i;
 	char buff[256];
 
 	// obey options
@@ -3150,14 +3139,13 @@ int D3DToGL::TranslateShader( uint32* code, CUtlBuffer *pBufDisassembledCode, bo
 	// debugging
     m_bSpew = (options & D3DToGL_OptionSpew) != 0;
 	
-	// These are not accessed below in a way that will cause them to glow, so
-	// we could overflow these and/or the buffer pointed to by pDisassembledCode
-	m_pBufAttribCode = new CUtlBuffer( 100, 10000, CUtlBuffer::TEXT_BUFFER );
-	m_pBufParamCode = new CUtlBuffer( 100, 10000, CUtlBuffer::TEXT_BUFFER );
-	m_pBufALUCode = new CUtlBuffer( 100, 60000, CUtlBuffer::TEXT_BUFFER );
-
-	// Pointers to text buffers for assembling sections of the program
-	m_pBufHeaderCode = pBufDisassembledCode;
+	CUtlBuffer attribCode( 100, 10000, CUtlBuffer::TEXT_BUFFER );
+	CUtlBuffer paramCode( 100, 10000, CUtlBuffer::TEXT_BUFFER );
+	CUtlBuffer aluCode( 100, 60000, CUtlBuffer::TEXT_BUFFER );
+	m_pBufAttribCode = &attribCode;
+	m_pBufParamCode = &paramCode;
+	m_pBufALUCode = &aluCode;
+	m_pBufHeaderCode = output;
 	char *pAttribMapStart = NULL;
 	((char*)m_pBufHeaderCode->Base())[0] = 0;
 	((char*)m_pBufAttribCode->Base())[0] = 0;
@@ -3222,22 +3210,19 @@ int D3DToGL::TranslateShader( uint32* code, CUtlBuffer *pBufDisassembledCode, bo
 
 	memset( m_dwAttribMap, 0xFF, sizeof(m_dwAttribMap) );
 	
-	m_pdwBaseToken = m_pdwNextToken = code;	 // Initialize dwToken pointers
-
-	dwToken = GetNextToken();
-	m_dwMajorVersion = D3DSHADER_VERSION_MAJOR( dwToken );
-	m_dwMinorVersion = D3DSHADER_VERSION_MINOR( dwToken );
+	m_dwMajorVersion = shader.major;
+	m_dwMinorVersion = shader.minor;
+	m_bVertexShader = shader.stage == togl::ShaderStage::Vertex;
 
 	// If pixel shader
     const char *glslExtText = "#extension GL_ARB_shader_texture_lod : require\n";//m_bUseBindlessTexturing ? "#extension GL_NV_bindless_texture : require\n" : "";
 
     const char *glslVersionText = m_bUseBindlessTexturing ? "330 compatibility" : "120";
 
-	if ( ( dwToken & 0xFFFF0000 ) == 0xFFFF0000 )
+	if ( !m_bVertexShader )
 	{
 		// must explicitly enable extensions if emitting GLSL
 		V_snprintf( (char *)m_pBufHeaderCode->Base(), m_pBufHeaderCode->Size(), "#version %s\n%s", glslVersionText, glslExtText );
-		m_bVertexShader = false;
 	}
 	else // vertex shader
 	{
@@ -3247,19 +3232,10 @@ int D3DToGL::TranslateShader( uint32* code, CUtlBuffer *pBufDisassembledCode, bo
 		
 		// find that first '-xx' which is where the attrib map will be written later.
 		pAttribMapStart = strstr( (char *)m_pBufHeaderCode->Base(), "-xx" ) + 1;
-		
-		m_bVertexShader = true;
 	}
-	
-	*bVertexShader = m_bVertexShader;
 	
 	m_bGenerateBoneUniformBuffer = m_bVertexShader && ((options & D3DToGL_OptionGenerateBoneUniformBuffer) != 0);
 			
-	if ( m_bAddHexCodeComments )
-	{
-		RecordInputAndOutputPositions();
-	}
-	
 	if ( m_bSpew )
 	{
 		printf("\n************* translating shader " );
@@ -3267,31 +3243,22 @@ int D3DToGL::TranslateShader( uint32* code, CUtlBuffer *pBufDisassembledCode, bo
 	
 	int opcounter = 0;
 	
-	// Loop until we hit the end dwToken...note that D3DPS_END() == D3DVS_END() so this works for either
-	while ( dwToken != D3DPS_END() )
+	const auto emit = [&](const togl::ShaderInstruction &node)
 	{
+		if ( node.elided || node.opcode == D3DSIO_COMMENT )
+			return;
+		const auto nInstruction = node.opcode;
+		uint32 dwToken = node.control();
+		m_pdwNextToken = node.words.data();
+		m_pdwEndToken = m_pdwNextToken + node.words.size();
 		if ( m_bAddHexCodeComments )
-		{
-			AddTokenHexCode();
 			RecordInputAndOutputPositions();
-		}
-		
-#ifdef POSIX
-		int tokenIndex = m_pdwNextToken - code;
-#endif
-		int aluCodeLength0 = V_strlen( (char *) m_pBufALUCode->Base() );
-		
-		dwToken = GetNextToken();	// Get next dwToken in the stream
-		nInstruction = Opcode( dwToken ); // Mask out the instruction opcode
+		++m_pdwNextToken; // Consume the opcode; existing GLSL lowerings read only the operands.
+		const int aluCodeLength0 = m_bSpew ? V_strlen( (char *) m_pBufALUCode->Base() ) : 0;
 
 		if ( m_bSpew )
-		{
-#ifdef POSIX
-			printf("\n** token# %04x inst# %04d  opcode %u (%08x)", tokenIndex, opcounter, nInstruction, dwToken );
-#endif
-			opcounter++;
-		}
-		
+			printf( "\n** token# %04zx inst# %04d  opcode %u (%08x)", node.wordOffset, opcounter++, unsigned(nInstruction), dwToken );
+
 		switch ( nInstruction )
 		{
 			// -- No arguments at all -----------------------------------------------
@@ -3538,28 +3505,38 @@ int D3DToGL::TranslateShader( uint32* code, CUtlBuffer *pBufDisassembledCode, bo
 				Handle_DEF();
 				break;
 
-			case D3DSIO_COMMENT:
-				// Using OpcodeSpecificData() can fail here since the comments can be longer than 0xff dwords
-				nNumTokensToSkip = ( dwToken & 0x0fff0000 ) >> 16;
-				SkipTokens( nNumTokensToSkip );
-				break;
-
-			case D3DSIO_END:
-				break;
+			default:
+				throw togl::ShaderAstError( "unsupported shader opcode " + std::to_string(unsigned(nInstruction)) );
 		}
 		
-		if ( m_bSpew )
+		if ( m_pdwNextToken != m_pdwEndToken )
+			throw togl::ShaderAstError( "unexpected extra instruction operands" );
+		if ( m_bAddHexCodeComments )
+			AddTokenHexCode();
+		if ( m_bSpew && ((char *) m_pBufALUCode->Base())[aluCodeLength0] )
+			printf( "\n    > %s", ((char *)m_pBufALUCode->Base()) + aluCodeLength0 );
+	};
+
+	const auto &nodes = shader.instructions;
+	const auto emitBlock = [&](auto &&self, size_t start, size_t end) -> void {
+		for (size_t index = start; index < end; index = nodes[index].nextSibling(index))
 		{
-			int aluCodeLength1 = V_strlen( (char *) m_pBufALUCode->Base() );
-			if ( aluCodeLength1 != aluCodeLength0 )
+			const auto &node = nodes[index];
+			emit(node);
+			if (node.closer == togl::ShaderInstruction::absent)
+				continue;
+			if (node.elseIndex != togl::ShaderInstruction::absent)
 			{
-				// code was emitted
-				printf( "\n    > %s", ((char *)m_pBufALUCode->Base()) + aluCodeLength0 );
-				
-				aluCodeLength0 = aluCodeLength1;
+				self(self, index + 1, node.elseIndex);
+				emit(nodes[node.elseIndex]);
+				self(self, node.elseIndex + 1, node.closer);
 			}
+			else
+				self(self, index + 1, node.closer);
+			emit(nodes[node.closer]);
 		}
-	}
+	};
+	emitBlock(emitBlock, 0, nodes.size());
 
 	// Note that this constant packing expects .wzyx swizzles in case we ever use the SINCOS code in a ps_2_x shader
 	//
@@ -3861,16 +3838,10 @@ int D3DToGL::TranslateShader( uint32* code, CUtlBuffer *pBufDisassembledCode, bo
 	StrcatToHeaderCode( (char*)m_pBufParamCode->Base() );
 	StrcatToHeaderCode( (char*)m_pBufALUCode->Base() );
 
-	// Cleanup - don't touch m_pBufHeaderCode, as it is managed by the caller
-	delete m_pBufAttribCode;
-	delete m_pBufParamCode;
-	delete m_pBufALUCode;
-	m_pBufAttribCode = m_pBufParamCode = m_pBufALUCode = NULL;
+	m_pBufAttribCode = m_pBufParamCode = m_pBufALUCode = nullptr;
 
 	if ( m_bSpew )
 	{
 		printf("\n************* translation complete\n\n " );
 	}
-
-	return DISASM_OK;
 }

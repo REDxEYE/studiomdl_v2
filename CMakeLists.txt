@@ -166,6 +166,9 @@ endif ()
 
 if (STUDIOMDL_BUILD_TESTS)
     enable_testing()
+    if (TARGET togl_shader_ast_test)
+        add_test(NAME togl_shader_ast COMMAND togl_shader_ast_test)
+    endif ()
 endif ()
 
 if (STUDIOMDL_BUILD_SFM_GL_PROBE OR STUDIOMDL_BUILD_HLMV OR STUDIOMDL_BUILD_HLMV_WX OR STUDIOMDL_BUILD_TESTS)
