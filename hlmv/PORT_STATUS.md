@@ -136,6 +136,7 @@ Qt and wxWidgets share the Jiggle Bones editor, including live preview and savin
 | Item | Status | Needs | Notes |
 |---|---|---|---|
 | Bone list, Highlight, Names | Done | | Names draw only while bones are shown or highlighted, as upstream |
+| Bone rotation preview | Done | | Qt and wx: select a bone on the Bones tab, drag the red/green/blue local X/Y/Z rings, and use Reset bone rotation to clear its preview offset. Rotate a driver or parent to test procedural dependents; offsets are never saved. |
 | Surface prop, Apply to Children, Generate QC | Done | | Surface prop list is "default" plus the model's own props (no vphysics surfaceproperties) |
 | Hitbox sets (choose, add, delete, rename), hitbox list, highlight, group/name, add/delete, Autogenerate | Done | | Edits live in the viewer and feed Generate QC |
 | Edit Hitbox drag modes, Show Default Pose, .HBX load/save | Stub | R, P | Need a viewport drag widget, physics, and the datamodel in hlmv |

@@ -135,7 +135,12 @@ public:
             Bind(event, &Viewport::StartDrag, this);
         for (auto event : {wxEVT_LEFT_UP, wxEVT_MIDDLE_UP, wxEVT_RIGHT_UP})
             Bind(event, [this](wxMouseEvent &e) {
-                if (!e.LeftIsDown() && !e.MiddleIsDown() && !e.RightIsDown())
+                if (e.LeftIsDown() || e.MiddleIsDown() || e.RightIsDown()) {
+                    if (e.GetButton() == wxMOUSE_BTN_LEFT && m_scene) {
+                        m_scene->renderer->endBoneRotation();
+                        Refresh(false);
+                    }
+                } else
                     EndDrag();
             });
         Bind(wxEVT_MOUSE_CAPTURE_LOST, [this](wxMouseCaptureLostEvent &) { EndDrag(); });
@@ -255,6 +260,12 @@ private:
             return;
         m_mouse = PointerPosition(event);
         CaptureMouse();
+        const auto size = GetClientSize();
+        if (event.GetButton() == wxMOUSE_BTN_LEFT && !event.ControlDown() &&
+            m_scene->renderer->beginBoneRotation(float(event.GetX()) / size.x, float(event.GetY()) / size.y)) {
+            Refresh(false);
+            return;
+        }
 #if defined(__WXMSW__)
         const RAWINPUTDEVICE mouse{1, 2, 0, GetHandle()}; // Generic desktop / mouse, foreground only.
         m_rawMouse = RegisterRawInputDevices(&mouse, 1, sizeof(mouse));
@@ -264,6 +275,10 @@ private:
 
     void EndDrag()
     {
+        if (m_scene) {
+            m_scene->renderer->endBoneRotation();
+            Refresh(false);
+        }
 #if defined(__WXMSW__)
         if (m_rawMouse) {
             const RAWINPUTDEVICE mouse{1, 2, RIDEV_REMOVE, nullptr};
@@ -311,6 +326,11 @@ private:
         const auto position = PointerPosition(event);
         const auto delta = position - m_mouse;
         m_mouse = position;
+        const auto size = GetClientSize();
+        if (event.LeftIsDown() && m_scene->renderer->dragBoneRotation(float(delta.m_x) / size.x, float(delta.m_y) / size.y)) {
+            Refresh(false);
+            return;
+        }
 #if defined(__WXMSW__)
         if (m_rawMouse && m_relativeMouse)
             return; // Relative devices already delivered this motion through WM_INPUT.
@@ -818,6 +838,27 @@ public:
         tabs->AddPage(model, "Model", true);
         m_flexPanel = new WxFlexPanel(tabs, [this] { m_viewport->Refresh(false); });
         tabs->AddPage(m_flexPanel, "Flex");
+        m_bonesTab = new WxQcForm(tabs);
+        m_boneChoice = m_bonesTab->AddChoice({0, 0}, "Bone", [this](int selected) {
+            if (auto *settings = m_viewport->Settings()) {
+                settings->gizmoBone = selected;
+                m_viewport->Refresh(false);
+            }
+        });
+        m_bonesTab->AddButton({1, 0}, "Reset bone rotation", [this] {
+            if (auto *settings = m_viewport->Settings(); settings && settings->animation)
+                settings->animation->previewBoneRotations.erase(settings->gizmoBone);
+            m_viewport->Refresh(false);
+        });
+        m_bonesTab->AddLabel({2, 0})("Drag a colored ring to rotate about a local bone axis.");
+        tabs->AddPage(m_bonesTab, "Bones");
+        tabs->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this, tabs](wxBookCtrlEvent &event) {
+            if (auto *settings = m_viewport->Settings()) {
+                settings->showBoneGizmo = tabs->GetCurrentPage() == m_bonesTab;
+                m_viewport->Refresh(false);
+            }
+            event.Skip();
+        });
         m_jigglePanel = new WxQcForm(tabs);
         m_jigglePanel->jiggle.emplace(*m_jigglePanel, [this] { m_viewport->Refresh(false); }, [this](std::string_view error) {
             wxMessageBox(wxString::FromUTF8(error.data(), error.size()), "Save MDL", wxOK | wxICON_ERROR, this);
@@ -938,6 +979,9 @@ public:
                 [&materialPanel](int index, std::string_view error, const std::vector<std::string> &ignored) {
                     materialPanel.ReportBuild(index, error, ignored);
                 };
+            m_boneChoice.set(model.bones);
+            m_viewport->Settings()->gizmoBone = model.bones.empty() ? -1 : 0;
+            m_viewport->Settings()->showBoneGizmo = m_bonesTab->IsShown();
             m_ikRule->ik->SetBones(model.bones);
             m_jigglePanel->jiggle->Load(modelPath, std::move(model.bones), m_viewport->Settings());
             m_modelPanel->Load(std::move(model.model), m_viewport->Settings());
@@ -996,6 +1040,8 @@ private:
     WxQcForm *m_sequencePanel;
     wxSlider *m_frame;
     WxFlexPanel *m_flexPanel;
+    WxQcForm *m_bonesTab;
+    QcFormView::ChoiceField m_boneChoice;
     WxRenderPanel *m_renderPanel;
     WxQcForm *m_ikRule;
     WxQcForm *m_materialsPanel;

@@ -406,6 +406,134 @@ struct ModelRenderer::Impl
         return true;
     }
 
+    int gizmoBone() const
+    {
+        if (!m_ready || !m_settings || !m_settings->showBoneGizmo || !m_settings->animation || m_mesh.weights.empty())
+            return -1;
+        const int bone = m_settings->gizmoBone;
+        return size_t(bone) < m_pose.size() ? bone : -1;
+    }
+
+    Vector4D clipPoint(const Vector &point) const
+    {
+        Vector4D clip;
+        m_mvp.V4Mul(WithW(point, 1), clip);
+        return clip;
+    }
+
+    static constexpr float ringPixels = 48.f;
+    static const auto &unitRing()
+    {
+        static const auto points = [] {
+            std::array<Vector2D, 64> circle;
+            for (size_t i = 0; i < circle.size(); ++i)
+            {
+                const float angle = DEG2RAD(float(i) * (360.f / circle.size()));
+                circle[i].Init(std::cos(angle), std::sin(angle));
+            }
+            return circle;
+        }();
+        return points;
+    }
+
+    template<class Segment>
+    void gizmoSegments(int bone, Segment segment) const
+    {
+        const auto &pose = m_pose[bone];
+        const auto center = pose.GetOrigin();
+        const auto clip = clipPoint(center);
+        if (clip.w <= 0 || clip.z < 0 || clip.z > clip.w || m_width <= 0 || m_height <= 0)
+            return;
+        const float radius = 2 * ringPixels * clip.w * halfFovTan(m_fov) / m_width;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            const auto u = pose.GetColumn(MatrixAxisType_t((axis + 1) % 3)).Normalized() * radius;
+            const auto v = pose.GetColumn(MatrixAxisType_t((axis + 2) % 3)).Normalized() * radius;
+            const auto &circle = unitRing();
+            auto from = center + u;
+            for (size_t step = 1; step <= circle.size(); ++step)
+            {
+                const auto &point = circle[step % circle.size()];
+                const auto to = center + u * point.x + v * point.y;
+                segment(axis, from, to);
+                from = to;
+            }
+        }
+    }
+
+    bool beginBoneRotation(float x, float y)
+    {
+        endBoneRotation();
+        const int bone = gizmoBone();
+        if (bone < 0)
+            return false;
+        const Vector2D cursor(x * m_width, y * m_height);
+        float bestDistance = 7.f, bestDepth = std::numeric_limits<float>::infinity();
+        gizmoSegments(bone, [&](int axis, const Vector &from, const Vector &to) {
+            const auto a = clipPoint(from), b = clipPoint(to);
+            if (a.w <= 0 || b.w <= 0)
+                return;
+            const auto pixel = [&](const Vector4D &p) {
+                return Vector2D((1 + p.x / p.w) * 0.5f * m_width, (1 - p.y / p.w) * 0.5f * m_height);
+            };
+            const auto start = pixel(a), tangent = pixel(b) - start;
+            const float lengthSquared = tangent.LengthSqr();
+            if (lengthSquared < 0.25f)
+                return;
+            const float t = std::clamp((cursor - start).Dot(tangent) / lengthSquared, 0.f, 1.f);
+            const float distance = (cursor - (start + tangent * t)).Length();
+            const float depth = a.w + (b.w - a.w) * t;
+            // Edge-on rings have overlapping halves; prefer the nearer segment when distances tie.
+            if (distance < 7.f && (distance < bestDistance - 0.5f ||
+                (std::abs(distance - bestDistance) <= 0.5f && depth < bestDepth)))
+            {
+                bestDistance = distance;
+                bestDepth = depth;
+                m_boneDrag = BoneDrag{bone, axis, tangent / std::sqrt(lengthSquared)};
+            }
+        });
+        return m_boneDrag.has_value();
+    }
+
+    bool dragBoneRotation(float dx, float dy)
+    {
+        if (!m_boneDrag)
+            return false;
+        const auto &drag = *m_boneDrag;
+        if (drag.bone == gizmoBone())
+        {
+            // shortcut: drag along the tangent captured at press; use arc tracking if freehand circling is needed.
+            const float pixels = Vector2D(dx * m_width, dy * m_height).Dot(drag.tangent);
+            if (pixels != 0)
+            {
+                Vector axis(0, 0, 0);
+                axis[drag.axis] = 1;
+                Quaternion rotation;
+                AxisAngleQuaternion(axis, RAD2DEG(pixels / ringPixels), rotation);
+                auto &offset = m_settings->animation->previewBoneRotations
+                    .try_emplace(drag.bone, 0.f, 0.f, 0.f, 1.f).first->second;
+                offset = offset * rotation;
+                QuaternionNormalize(offset);
+            }
+        }
+        return true; // A grabbed ring must not fall through to camera input.
+    }
+
+    void endBoneRotation() { m_boneDrag.reset(); }
+
+    void drawBoneGizmo(int bone)
+    {
+        constexpr float colors[][3] = {{1, 0.18f, 0.18f}, {0.25f, 1, 0.25f}, {0.25f, 0.55f, 1}};
+        gizmoSegments(bone, [&](int axis, const Vector &from, const Vector &to) {
+            if (m_boneDrag && m_boneDrag->bone == bone && m_boneDrag->axis == axis)
+                hlmv_gl::glColor3f(1, 1, 0.25f);
+            else
+                hlmv_gl::glColor3f(colors[axis][0], colors[axis][1], colors[axis][2]);
+            hlmv_gl::glVertex3f(from.x, from.y, from.z);
+            hlmv_gl::glVertex3f(to.x, to.y, to.z);
+        });
+    }
+
     bool wheel(float angleDelta)
     {
         if (!m_indexCount)
@@ -510,7 +638,7 @@ struct ModelRenderer::Impl
         const auto &s = *m_settings;
         return (s.wireframeOverlay && !s.wireframe) || s.showOriginAxis || s.showBones || s.showAttachments ||
                s.showHitboxes || s.showNormals || (s.showTangents && m_mesh.hasTangents) || s.highlightBone >= 0 ||
-               s.highlightHitbox >= 0;
+               s.highlightHitbox >= 0 || gizmoBone() >= 0;
     }
 
     void drawOverlays()
@@ -654,6 +782,8 @@ struct ModelRenderer::Impl
         if (s.showAttachments)
             for (const auto &attachment : m_mesh.attachments)
                 axes(ConcatTransforms(m_pose[attachment.bone], attachment.local), s.originAxisLength * 0.4f);
+        if (const int bone = gizmoBone(); bone >= 0)
+            drawBoneGizmo(bone);
         hlmv_gl::glEnd();
         hlmv_gl::glEnable(GL_DEPTH_TEST);
 
@@ -1232,6 +1362,11 @@ struct ModelRenderer::Impl
     std::vector<Vertex> m_flexedVertices;
     std::vector<Vertex> m_skinnedVertices;
     std::vector<matrix3x4_t> m_pose; // bone-to-model for the drawn pose
+    struct BoneDrag {
+        int bone, axis;
+        Vector2D tangent;
+    };
+    std::optional<BoneDrag> m_boneDrag;
     bool m_geometryDirty = false;
     std::vector<uint32_t> m_drawnVertices; // vertices of the selected submodels, for normal overlays
     std::optional<std::vector<int>> m_drawnFor; // bodygroups m_drawnVertices was built for
@@ -1323,6 +1458,9 @@ void ModelRenderer::readPixels(int width, int height, std::span<std::uint8_t> rg
 bool ModelRenderer::animating() const { return d->m_materialClock.has_value() && !d->m_animatedMaterials.empty(); }
 std::optional<int> ModelRenderer::exitCode() const { return d->m_exitCode; }
 bool ModelRenderer::drag(Drag mode, float dx, float dy) { return d->drag(mode, dx, dy); }
+bool ModelRenderer::beginBoneRotation(float x, float y) { return d->beginBoneRotation(x, y); }
+bool ModelRenderer::dragBoneRotation(float dx, float dy) { return d->dragBoneRotation(dx, dy); }
+void ModelRenderer::endBoneRotation() { d->endBoneRotation(); }
 bool ModelRenderer::wheel(float delta) { return d->wheel(delta); }
 void ModelRenderer::setCamera(float yaw, float pitch, float zoom, Vector pan) { d->setCamera(yaw, pitch, zoom, pan); }
 ViewportInspection::Camera ModelRenderer::camera() const { return d->camera(); }

@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "mdl_jiggle.h"
@@ -68,6 +69,7 @@ public:
     float GetTransitionAmount() const;
     bool blendSequenceChanges = false;
     bool enableIK = false;
+    std::unordered_map<int, Quaternion> previewBoneRotations; // local offsets, never written to the MDL
 
     // Bone-to-model matrices for the current pose. `modelToView` is the camera transform jiggle bones react to.
     void SetUpBones(std::vector<matrix3x4_t> &boneToModel, const matrix3x4_t &modelToView = g_MatrixIdentity);

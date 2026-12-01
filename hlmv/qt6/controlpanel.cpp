@@ -872,6 +872,11 @@ void ControlPanel::SetupEventWindow(mxTab *tabs) {
 void ControlPanel::SetupBoneControlWindow(mxTab* pTab) {
     m_pBoneWindow = new CBoneControlWindow(this, m_settings);
     AddScrollableTab(pTab, m_pBoneWindow, "Bones");
+    const int index = pTab->count() - 1;
+    connect(pTab, &QTabWidget::currentChanged, this, [this, index](int selected) {
+        m_settings.showBoneGizmo = selected == index;
+        redraw();
+    });
     m_pBoneWindow->Init();
 }
 
@@ -1093,6 +1098,7 @@ void ControlPanel::OnUnloadModel() {
     m_sequencePanel->sequence->Load(nullptr);
     m_ikRule->ik->SetBones({});
     m_settings.bodygroups.clear();
+    m_settings.gizmoBone = -1;
     m_materialsPanel->materials->Unload();
     m_jigglePanel->jiggle->Load({}, {}, nullptr);
     m_flexPanel->Load({}, nullptr);
@@ -1267,6 +1273,14 @@ void CBoneControlWindow::Init() {
     bone->setSpacing(4);
     bone->addWidget(boneLabel);
     bone->addWidget(m_cBone);
+    auto *resetRotation = new QPushButton(QStringLiteral("Reset bone rotation"), this);
+    resetRotation->setToolTip(QStringLiteral("Drag a colored ring in the viewport to rotate the bone about its local axis."));
+    connect(resetRotation, &QPushButton::clicked, this, [this] {
+        if (m_settings.animation)
+            m_settings.animation->previewBoneRotations.erase(m_settings.gizmoBone);
+        m_panel->redraw();
+    });
+    bone->addWidget(resetRotation);
     auto *display = new QHBoxLayout;
     display->addWidget(m_cBoneHighlight);
     display->addWidget(m_cBoneNames);
@@ -1368,6 +1382,7 @@ void CBoneControlWindow::OnBoneSelected(int bone) {
     if (bone < 0 || size_t(bone) >= m_bones.size())
         return;
     m_bone = bone;
+    m_settings.gizmoBone = bone;
     const int prop = m_cSurfaceProp->findText(
         ToQt(size_t(bone) < m_surfaceProps.size() ? m_surfaceProps[bone] : std::string()), Qt::MatchFixedString);
     m_cSurfaceProp->select(std::max(prop, 0));

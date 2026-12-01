@@ -70,7 +70,25 @@ void QtViewport::finishCheck()
 }
 
 void QtViewport::resizeGL(int width, int height) { m_renderer->resize(width, height); }
-void QtViewport::mousePressEvent(QMouseEvent *event) { m_mouse = event->position(); }
+void QtViewport::mousePressEvent(QMouseEvent *event)
+{
+    m_mouse = event->position();
+    if (event->button() != Qt::LeftButton)
+        return;
+    if (event->modifiers() & Qt::ControlModifier)
+        m_renderer->endBoneRotation();
+    else if (m_renderer->beginBoneRotation(m_mouse.x() / width(), m_mouse.y() / height()))
+        update();
+}
+
+void QtViewport::mouseReleaseEvent(QMouseEvent *event)
+{
+    if (event->button() == Qt::LeftButton)
+    {
+        m_renderer->endBoneRotation();
+        update();
+    }
+}
 
 void QtViewport::mouseMoveEvent(QMouseEvent *event)
 {
@@ -79,6 +97,11 @@ void QtViewport::mouseMoveEvent(QMouseEvent *event)
     using Drag = ModelRenderer::Drag;
     if (event->buttons() & Qt::LeftButton)
     {
+        if (m_renderer->dragBoneRotation(delta.x() / width(), delta.y() / height()))
+        {
+            update();
+            return;
+        }
         if (m_renderer->drag(event->modifiers() & Qt::ControlModifier ? Drag::Light : Drag::Orbit, delta.x(), delta.y()))
             update();
     }

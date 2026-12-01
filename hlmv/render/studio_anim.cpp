@@ -511,6 +511,11 @@ void StudioAnimation::SetUpBones(std::vector<matrix3x4_t> &boneToModel, const ma
     boneSetup.CalcAutoplaySequences(pos, q, d->autoplaytime, &auto_ik);
     boneSetup.CalcBoneAdj(pos, q, d->controller);
 
+    // Apply the local offset before IK and procedural bone evaluation so it can drive dependent bones.
+    for (const auto &[bone, rotation] : previewBoneRotations)
+        if (bone >= 0 && bone < pStudioHdr->numbones() && HasFlag(pStudioHdr->boneFlags(bone), boneMask))
+            q[bone] = q[bone] * rotation;
+
     CBoneBitList boneComputed;
     if (pIK) {
         Vector deltaPos;
@@ -534,6 +539,14 @@ void StudioAnimation::SetUpBones(std::vector<matrix3x4_t> &boneToModel, const ma
     ALIGN16 matrix3x4a_t bonematrix;
     std::optional<matrix3x4_t> toModel;
     for (int i = 0; i < pStudioHdr->numbones(); i++) {
+        const auto preview = previewBoneRotations.find(i);
+        const auto offsetOutput = [&] {
+            if (preview != previewBoneRotations.end()) {
+                matrix3x4a_t rotation;
+                QuaternionMatrix(preview->second, rotation);
+                d->boneToWorld[i] = ConcatTransforms(d->boneToWorld[i], rotation);
+            }
+        };
         if (!HasFlag(pStudioHdr->boneFlags(i), boneMask)) {
             // upstream writes NaN here; the viewer keeps the bone at its default pose so overlays stay drawable
             QuaternionMatrix(pbones[i].quat, pbones[i].pos, bonematrix);
@@ -541,12 +554,15 @@ void StudioAnimation::SetUpBones(std::vector<matrix3x4_t> &boneToModel, const ma
                 d->boneToWorld[i] = bonematrix;
             else
                 ConcatTransforms(d->boneToWorld[pbones[i].parent], bonematrix, d->boneToWorld[i]);
+            offsetOutput();
             continue;
         }
         if (boneComputed.IsBoneMarked(i))
             continue; // already calculated by IK
-        if (CalcProceduralBone(pStudioHdr, i, bones))
+        if (CalcProceduralBone(pStudioHdr, i, bones)) {
+            offsetOutput();
             continue;
+        }
         QuaternionMatrix(q[i], bonematrix);
         bonematrix[0][3] = pos[i][0];
         bonematrix[1][3] = pos[i][1];
@@ -580,6 +596,7 @@ void StudioAnimation::SetUpBones(std::vector<matrix3x4_t> &boneToModel, const ma
         if (HasFlag(pbones[i].flags, BoneFlags::WorldAlign)) {
             const Vector vecOrigin = d->boneToWorld[i].GetOrigin();
             d->boneToWorld[i].Init(Vector(1, 0, 0), Vector(0, 1, 0), Vector(0, 0, 1), vecOrigin);
+            offsetOutput();
         }
     }
     d->jiggleTime = d->realtime;

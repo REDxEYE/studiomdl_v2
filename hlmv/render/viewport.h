@@ -45,6 +45,8 @@ struct ViewportSettings
     std::vector<MdlHitboxSet> hitboxSets; // Bones tab's editable copy of the model's sets
     int hitboxSet = 0;
     int highlightBone = -1;      // HLMV's highlightBone; -1 = none
+    int gizmoBone = -1;          // Bones tab selection, independent of the Jiggle Bones highlight
+    bool showBoneGizmo = false;
     int highlightHitbox = -1;    // index in the current set; out of range dims every box
     bool showBoneNames = false;
     bool centerView = false;
@@ -114,6 +116,10 @@ public:
     bool animating() const; // clock-driven material proxies
     std::optional<int> exitCode() const; // probe check or fatal error without a settings callback
     bool drag(Drag mode, float dx, float dy);
+    // Coordinates and deltas are fractions of the client size (top-left origin).
+    bool beginBoneRotation(float x, float y);
+    bool dragBoneRotation(float dx, float dy);
+    void endBoneRotation();
     bool wheel(float angleDelta);
     // Yaw and pitch are radians, pan is in model units.
     void setCamera(float yaw, float pitch, float zoom, Vector pan);

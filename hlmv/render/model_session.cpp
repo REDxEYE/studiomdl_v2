@@ -43,6 +43,7 @@ MdlMesh LoadViewerModel(std::string_view path, ViewportSettings &settings,
     settings.bodygroups.assign(mesh.info.bodyParts.size(), 0);
     settings.skin = 0;
     settings.hitboxSets = mesh.hitboxSets;
+    settings.gizmoBone = -1;
     ResetViewerFlex(settings, mesh.flex.controllers);
     settings.materialEdits.assign(mesh.textures.size(), {});
     ++settings.materialRevision;
