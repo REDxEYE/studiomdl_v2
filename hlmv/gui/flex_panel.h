@@ -5,13 +5,23 @@
 
 #include <vector>
 
+struct MdlMesh;
 struct ViewportSettings;
+
+struct
+FlexPanelData {
+    FlexPanelData() = default;
+    explicit FlexPanelData(const MdlMesh &mesh);
+
+    std::vector<FlexController> controllers;
+    bool eyeConvergence = false;
+};
 
 class FlexPanel
 {
 public:
     FlexPanel(ControlGrid &view, std::function<void()> redraw);
-    void Load(std::vector<FlexController> controllers, ViewportSettings *settings, bool eyeConvergence = false);
+    void Load(FlexPanelData data, ViewportSettings *settings);
 
 private:
     void Update();

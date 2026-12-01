@@ -12,6 +12,12 @@ set_target_properties(hlmv_wx PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRE
 target_link_libraries(hlmv_wx PRIVATE hlmv_gui OpenGL::GL wx::gl wx::core wx::base)
 
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    get_target_property(wx_definitions wx::core INTERFACE_COMPILE_DEFINITIONS)
+    if ("__WXGTK3__" IN_LIST wx_definitions)
+        find_package(PkgConfig REQUIRED)
+        pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)
+        target_link_libraries(hlmv_wx PRIVATE PkgConfig::GTK3)
+    endif ()
     find_package(OpenGL REQUIRED OPTIONAL_COMPONENTS EGL)
     if (TARGET OpenGL::EGL)
         target_link_libraries(hlmv_wx PRIVATE OpenGL::EGL)

@@ -1,6 +1,7 @@
 #include "flex_panel.h"
 #include "model_session.h"
 #include "tier1_v2/math_utils.hpp"
+#include "tier1_v2/string_utils.hpp"
 
 #include <algorithm>
 #include <format>
@@ -8,6 +9,14 @@
 namespace {
 constexpr int Rows = 8;
 constexpr int Sliders = 48;
+}
+
+FlexPanelData::FlexPanelData(const MdlMesh &mesh)
+    : controllers(mesh.flex.controllers),
+      eyeConvergence(!mesh.eyeballs.empty() && std::ranges::any_of(mesh.info.attachments, [](const auto &name) {
+          return vstd::iequals(name, "eyes");
+      }))
+{
 }
 
 FlexPanel::FlexPanel(ControlGrid &view, std::function<void()> redraw)
@@ -27,6 +36,8 @@ FlexPanel::FlexPanel(ControlGrid &view, std::function<void()> redraw)
             m_redraw();
         });
     }
+    for (int column = 0; column + 1 < Sliders / Rows; ++column)
+        m_view.AddColumnSeparator(column, Rows);
     m_view.AddButton("Reset", [this] { SetAll(0.f); });
     m_view.AddButton("Random", [this] { SetAll(0.f, true); });
     m_view.AddButton("Zero", [this] { SetAll(0.f); });
@@ -37,11 +48,11 @@ FlexPanel::FlexPanel(ControlGrid &view, std::function<void()> redraw)
     Update();
 }
 
-void FlexPanel::Load(std::vector<FlexController> controllers, ViewportSettings *settings, bool eyeConvergence)
+void FlexPanel::Load(FlexPanelData data, ViewportSettings *settings)
 {
-    m_controllers = std::move(controllers);
+    m_controllers = std::move(data.controllers);
     m_settings = settings;
-    m_eyeConvergence = eyeConvergence;
+    m_eyeConvergence = data.eyeConvergence;
     if (settings)
         settings->eyeConvergence = 0.f;
     m_page = 0;

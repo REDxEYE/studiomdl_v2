@@ -22,6 +22,7 @@
 #include <wx/cmdline.h>
 #include <wx/clipbrd.h>
 #include <wx/colordlg.h>
+#include <wx/config.h>
 #include <wx/dataobj.h>
 #include <wx/dcclient.h>
 #include <wx/dirdlg.h>
@@ -29,6 +30,7 @@
 #include <wx/filedlg.h>
 #include <wx/filename.h>
 #include <wx/frame.h>
+#include <wx/geometry.h>
 #include <wx/glcanvas.h>
 #include <wx/gbsizer.h>
 #include <wx/listbox.h>
@@ -42,9 +44,17 @@
 #include <wx/slider.h>
 #include <wx/spinctrl.h>
 #include <wx/stattext.h>
+#include <wx/statline.h>
 #include <wx/textctrl.h>
 #include <wx/timer.h>
 #include <wx/utils.h>
+
+#if defined(__WXGTK3__)
+#pragma push_macro("schema")
+#undef schema
+#include <gtk/gtk.h>
+#pragma pop_macro("schema")
+#endif
 
 #if defined(__WXMSW__)
 #include <wx/msw/wrapwin.h>
@@ -65,7 +75,7 @@ constexpr auto Title = "HLMV — wxWidgets";
 
 struct ModelControls {
     ModelPanelData model;
-    std::vector<FlexController> flexControllers;
+    FlexPanelData flex;
     std::vector<std::string> bones;
     std::vector<std::string> sequences;
     std::vector<std::string> textures, materialPaths;
@@ -119,14 +129,24 @@ public:
         SetBackgroundStyle(wxBG_STYLE_PAINT);
         Bind(wxEVT_PAINT, &Viewport::Paint, this);
         Bind(wxEVT_SIZE, [this](wxSizeEvent &event) { Refresh(false); event.Skip(); });
+        for (auto event : {wxEVT_LEFT_DOWN, wxEVT_MIDDLE_DOWN, wxEVT_RIGHT_DOWN,
+                           wxEVT_LEFT_DCLICK, wxEVT_MIDDLE_DCLICK, wxEVT_RIGHT_DCLICK})
+            Bind(event, &Viewport::StartDrag, this);
+        for (auto event : {wxEVT_LEFT_UP, wxEVT_MIDDLE_UP, wxEVT_RIGHT_UP})
+            Bind(event, [this](wxMouseEvent &e) {
+                if (!e.LeftIsDown() && !e.MiddleIsDown() && !e.RightIsDown())
+                    EndDrag();
+            });
+        Bind(wxEVT_MOUSE_CAPTURE_LOST, [this](wxMouseCaptureLostEvent &) { EndDrag(); });
         Bind(wxEVT_MOTION, &Viewport::Move, this);
         Bind(wxEVT_MOUSEWHEEL, [this](wxMouseEvent &event) {
-            if (m_scene && m_scene->renderer->wheel(event.GetWheelRotation()))
+            if (m_scene && event.GetWheelAxis() == wxMOUSE_WHEEL_VERTICAL && event.GetWheelDelta() > 0 &&
+                m_scene->renderer->wheel(120.f * event.GetWheelRotation() / event.GetWheelDelta()))
                 Refresh(false);
         });
     }
 
-    ~Viewport() override { ReleaseModel(); }
+    ~Viewport() override { EndDrag(); ReleaseModel(); }
 
     ModelControls Load(const std::string &path, const std::string &shaders)
     {
@@ -136,7 +156,7 @@ public:
             scene->settings.speedScale = m_scene->settings.speedScale;
         }
         auto mesh = LoadViewerModel(path, scene->settings);
-        ModelControls controls{ModelPanelData(mesh), mesh.flex.controllers, mesh.info.bones,
+        ModelControls controls{ModelPanelData(mesh), FlexPanelData(mesh), mesh.info.bones,
                                scene->settings.animation ? std::vector<std::string>{} : mesh.info.sequences,
                                mesh.textures, mesh.materialPaths, {}};
         if (!MakeCurrent())
@@ -214,22 +234,92 @@ private:
         SwapBuffers();
     }
 
+    static wxPoint2DDouble PointerPosition(const wxMouseEvent &event)
+    {
+#if defined(__WXGTK3__)
+        if (auto *native = gtk_get_current_event()) {
+            wxPoint2DDouble position;
+            const bool found = gdk_event_get_root_coords(native, &position.m_x, &position.m_y);
+            gdk_event_free(native);
+            if (found)
+                return position;
+        }
+#endif
+        return {double(event.GetX()), double(event.GetY())};
+    }
+
+    void StartDrag(wxMouseEvent &event)
+    {
+        if (!m_scene || HasCapture())
+            return;
+        m_mouse = PointerPosition(event);
+        CaptureMouse();
+#if defined(__WXMSW__)
+        const RAWINPUTDEVICE mouse{1, 2, 0, GetHandle()}; // Generic desktop / mouse, foreground only.
+        m_rawMouse = RegisterRawInputDevices(&mouse, 1, sizeof(mouse));
+        m_relativeMouse = true;
+#endif
+    }
+
+    void EndDrag()
+    {
+#if defined(__WXMSW__)
+        if (m_rawMouse) {
+            const RAWINPUTDEVICE mouse{1, 2, RIDEV_REMOVE, nullptr};
+            RegisterRawInputDevices(&mouse, 1, sizeof(mouse));
+            m_rawMouse = false;
+        }
+#endif
+        if (HasCapture())
+            ReleaseMouse();
+    }
+
+    void Drag(bool left, bool control, float dx, float dy)
+    {
+        using Mode = ModelRenderer::Drag;
+        if (m_scene->renderer->drag(left ? (control ? Mode::Light : Mode::Orbit) : Mode::Pan, dx, dy))
+            Refresh(false);
+    }
+
+#if defined(__WXMSW__)
+    WXLRESULT MSWWindowProc(WXUINT message, WXWPARAM wParam, WXLPARAM lParam) override
+    {
+        if (message == WM_INPUT && m_rawMouse && HasCapture() && m_scene) {
+            RAWINPUT input;
+            UINT size = sizeof(input);
+            if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lParam), RID_INPUT, &input, &size,
+                                sizeof(RAWINPUTHEADER)) != UINT(-1) && input.header.dwType == RIM_TYPEMOUSE) {
+                const auto &mouse = input.data.mouse;
+                m_relativeMouse = !(mouse.usFlags & MOUSE_MOVE_ABSOLUTE);
+                const bool left = GetKeyState(VK_LBUTTON) < 0;
+                if (m_relativeMouse && (left || GetKeyState(VK_MBUTTON) < 0 || GetKeyState(VK_RBUTTON) < 0))
+                    Drag(left, GetKeyState(VK_CONTROL) < 0, float(mouse.lLastX), float(mouse.lLastY));
+            }
+        }
+        return wxGLCanvas::MSWWindowProc(message, wParam, lParam);
+    }
+
+    bool m_rawMouse = false;
+    bool m_relativeMouse = true;
+#endif
+
     void Move(wxMouseEvent &event)
     {
-        const auto position = event.GetPosition();
+        if (!m_scene || !HasCapture() || !event.Dragging())
+            return;
+        const auto position = PointerPosition(event);
         const auto delta = position - m_mouse;
         m_mouse = position;
-        if (!m_scene || !event.Dragging())
-            return;
-        using Drag = ModelRenderer::Drag;
-        const auto mode = event.LeftIsDown() ? (event.ControlDown() ? Drag::Light : Drag::Orbit) : Drag::Pan;
-        if (m_scene->renderer->drag(mode, delta.x, delta.y))
-            Refresh(false);
+#if defined(__WXMSW__)
+        if (m_rawMouse && m_relativeMouse)
+            return; // Relative devices already delivered this motion through WM_INPUT.
+#endif
+        Drag(event.LeftIsDown(), event.ControlDown(), float(delta.m_x), float(delta.m_y));
     }
 
     std::unique_ptr<wxGLContext> m_context;
     std::unique_ptr<Scene> m_scene;
-    wxPoint m_mouse;
+    wxPoint2DDouble m_mouse;
     wxSize m_framebufferSize = wxDefaultSize;
 };
 
@@ -249,9 +339,9 @@ public:
         m_panel.emplace(static_cast<ControlGrid &>(*this), std::move(redraw));
     }
 
-    void Load(std::vector<FlexController> controllers, ViewportSettings *settings)
+    void Load(FlexPanelData data, ViewportSettings *settings)
     {
-        m_panel->Load(std::move(controllers), settings);
+        m_panel->Load(std::move(data), settings);
     }
 
 private:
@@ -261,23 +351,32 @@ private:
     {
         auto *label = new wxStaticText(m_scroll, wxID_ANY, "");
         auto *slider = new wxSlider(m_scroll, wxID_ANY, 0, 0, Ticks, wxDefaultPosition, wxSize(84, -1));
-        slider->SetToolTip("Flex Scale");
         slider->Bind(wxEVT_SLIDER, [changed = std::move(changed)](wxCommandEvent &event) {
             changed(float(event.GetInt()) / Ticks);
         });
-        m_grid->Add(label, wxGBPosition(row, 2 * column), wxDefaultSpan, wxALIGN_CENTER_VERTICAL);
-        m_grid->Add(slider, wxGBPosition(row, 2 * column + 1), wxDefaultSpan, wxEXPAND);
+        m_grid->Add(label, wxGBPosition(row, 3 * column), wxDefaultSpan, wxALIGN_CENTER_VERTICAL);
+        m_grid->Add(slider, wxGBPosition(row, 3 * column + 1), wxDefaultSpan, wxEXPAND);
         if (row == 0)
-            m_grid->AddGrowableCol(2 * column + 1);
+            m_grid->AddGrowableCol(3 * column + 1);
         m_sliders.emplace_back(label, slider);
+    }
+
+    void AddColumnSeparator(int afterColumn, int rows) override
+    {
+        auto *separator = new wxStaticLine(m_scroll, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxLI_VERTICAL);
+        m_grid->Add(separator, wxGBPosition(0, 3 * afterColumn + 2), wxGBSpan(rows, 1), wxEXPAND);
     }
 
     void SetSlider(int index, std::string_view name, float value, bool enabled) override
     {
         const auto [label, slider] = m_sliders[index];
         const auto text = name.empty() ? wxString{} : wxString::FromUTF8(name.data(), name.size());
-        label->SetLabel(text);
+        label->SetLabelText(text);
         label->SetToolTip(text);
+        slider->SetName(text);
+        slider->SetToolTip(name == "eyes_convergence"
+                               ? wxString::FromUTF8("Eye convergence: −45° to +45°; center is neutral")
+                               : wxString("Flex Scale"));
         slider->SetValue(wxRound(value * Ticks));
         slider->Enable(enabled);
     }
@@ -633,6 +732,8 @@ public:
         : wxFrame(nullptr, wxID_ANY, wxString::FromUTF8(Title), wxDefaultPosition, wxSize(900, 650)),
           m_shaders(std::move(shaders)), m_clock(this)
     {
+        if (m_shaders.empty())
+            m_shaders = FindSfmShaderDirectory(m_config.Read("sfmFolder").utf8_string());
         auto *file = new wxMenu;
         file->Append(wxID_OPEN, "&Open Model...\tCtrl+O");
         const int reload = file->Append(wxID_ANY, "&Refresh\tF5")->GetId();
@@ -749,9 +850,19 @@ public:
         layout->Add(frameRow, 0, wxEXPAND | wxALL, 4);
         SetMinSize(wxSize(640, 400));
         SetSizer(layout);
-        tabs->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this, tabs](wxBookCtrlEvent &event) {
-            tabs->SetMinSize(wxSize(-1, tabs->GetCurrentPage() == m_materialsPanel ? 308 : 180));
+        const auto fitTabs = [this, tabs] {
+            const auto *page = tabs->GetCurrentPage();
+            const int height = page == m_flexPanel ? std::clamp(GetClientSize().y / 2, 180, 380)
+                             : page == m_materialsPanel ? 308 : 180;
+            tabs->SetMinSize(wxSize(-1, height));
+        };
+        tabs->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this, fitTabs](wxBookCtrlEvent &event) {
+            fitTabs();
             Layout();
+            event.Skip();
+        });
+        Bind(wxEVT_SIZE, [fitTabs](wxSizeEvent &event) {
+            fitTabs();
             event.Skip();
         });
         Bind(wxEVT_MENU, [this](wxCommandEvent &) {
@@ -789,13 +900,8 @@ public:
     void Open(const wxString &path)
     {
         try {
-            if (m_shaders.empty()) {
-                wxDirDialog dialog(this, "Select the Source Filmmaker installation or shader directory", {},
-                                   wxDD_DIR_MUST_EXIST);
-                if (dialog.ShowModal() != wxID_OK)
-                    return;
-                m_shaders = ShaderDirectory(dialog.GetPath());
-            }
+            if (m_shaders.empty() && !ChooseShaders())
+                return;
             const auto modelPath = path.utf8_string();
             auto model = m_viewport->Load(modelPath, m_shaders);
             auto &materialPanel = *m_materialsPanel->materials;
@@ -807,7 +913,7 @@ public:
             m_ikRule->ik->SetBones(model.bones);
             m_modelPanel->Load(std::move(model.model), m_viewport->Settings());
             m_renderPanel->Enable();
-            m_flexPanel->Load(std::move(model.flexControllers), m_viewport->Settings());
+            m_flexPanel->Load(std::move(model.flex), m_viewport->Settings());
             m_path = path;
             for (int id : m_modelItems)
                 GetMenuBar()->Enable(id, true);
@@ -830,6 +936,27 @@ public:
     }
 
 private:
+    bool ChooseShaders()
+    {
+        auto folder = m_config.Read("sfmFolder");
+        while (true) {
+            wxDirDialog dialog(this, "Select the Source Filmmaker installation or shader directory",
+                               wxDirExists(folder) ? folder : wxString{}, wxDD_DIR_MUST_EXIST);
+            if (dialog.ShowModal() != wxID_OK)
+                return false;
+            folder = dialog.GetPath();
+            m_shaders = FindSfmShaderDirectory(folder.utf8_string());
+            if (!m_shaders.empty()) {
+                m_config.Write("sfmFolder", folder);
+                m_config.Flush();
+                return true;
+            }
+            wxMessageBox("Select the Source Filmmaker installation, its game folder, or its platform/shaders/fxc folder.",
+                         "SFM shaders not found", wxOK | wxICON_WARNING, this);
+        }
+    }
+
+    wxConfig m_config{"hlmv_wx", "studiomdl_v2"};
     Viewport *m_viewport;
     std::string m_shaders;
     wxTimer m_clock;

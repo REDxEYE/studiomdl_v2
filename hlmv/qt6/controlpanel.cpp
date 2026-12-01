@@ -41,20 +41,12 @@ public:
         layout->addLayout(m_toolbar);
         layout->addStretch();
         m_panel.emplace(static_cast<ControlGrid &>(*this), std::move(redraw));
-        const int columns = m_grid->columnCount();
-        for (int column = 2; column < columns; column += 3) {
-            auto *separator = new QFrame(this);
-            separator->setFrameShape(QFrame::VLine);
-            separator->setFrameShadow(QFrame::Plain);
-            separator->setForegroundRole(QPalette::Mid);
-            m_grid->addWidget(separator, 0, column, m_grid->rowCount(), 1);
-        }
         m_toolbar->addStretch();
     }
 
-    void Load(std::vector<FlexController> controllers, ViewportSettings *settings, bool eyeConvergence = false)
+    void Load(FlexPanelData data, ViewportSettings *settings)
     {
-        m_panel->Load(std::move(controllers), settings, eyeConvergence);
+        m_panel->Load(std::move(data), settings);
     }
 
 private:
@@ -72,6 +64,15 @@ private:
         m_grid->addWidget(slider, row, 3 * column + 1);
         m_grid->setColumnStretch(3 * column + 1, 1);
         m_sliders.emplace_back(label, slider);
+    }
+
+    void AddColumnSeparator(int afterColumn, int rows) override
+    {
+        auto *separator = new QFrame(this);
+        separator->setFrameShape(QFrame::VLine);
+        separator->setFrameShadow(QFrame::Plain);
+        separator->setForegroundRole(QPalette::Mid);
+        m_grid->addWidget(separator, 0, 3 * afterColumn + 2, rows, 1);
     }
 
     void SetSlider(int index, std::string_view name, float value, bool enabled) override
@@ -1035,10 +1036,7 @@ void ControlPanel::OnLoadModel(const MdlMesh &mesh, const QString &path) {
     m_pAttachmentsWindow->OnLoadModel(info);
     m_pJiggleWindow->OnLoadModel(FromQt(path), info.bones);
 
-    const bool eyeConvergence = !mesh.eyeballs.empty() && std::ranges::any_of(info.attachments, [](const auto &name) {
-        return vstd::iequals(name, "eyes");
-    });
-    m_flexPanel->Load(mesh.flex.controllers, &m_settings, eyeConvergence);
+    m_flexPanel->Load(FlexPanelData(mesh), &m_settings);
 }
 
 StudioAnimation* ControlPanel::anim() const {

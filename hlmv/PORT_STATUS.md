@@ -18,6 +18,10 @@ Start `hlmv` without arguments to choose the Source Filmmaker installation (or i
 `platform/shaders/fxc` directory). HLMV remembers the selection and prompts again if it becomes invalid.
 An explicit shader directory still overrides the saved location for that launch.
 
+`hlmv_wx` remembers the SFM directory selected when opening a model. An explicit shader directory
+overrides it for that launch. Viewport drags capture the pointer, use raw mouse input on Windows,
+and retain subpixel pointer positions on GTK 3.
+
 `hlmv <shaders> --ipc <socket> [model.mdl]` opens only the viewport and takes JSON-line commands on a local
 socket (load, render settings, flex controllers, sequences and pose parameters, camera, mouse and wheel input,
 framebuffer screenshots, and a state dump with attachment and eyeball frames); the protocol is described in
@@ -116,7 +120,7 @@ playback, **M** model data (`render/mdl_mesh.cpp`), **P** physics (.phy), **S** 
 | Item | Status | Needs | Notes |
 |---|---|---|---|
 | Flex sliders and controller choices, Reset/Random/Zero/One | Done | | CPU flex; wrinkle maps ignored |
-| `eyes_convergence` (Qt) | Done | | Changes gaze target distance like SFM; centered is neutral. Available on models with eyeballs and an `eyes` attachment. |
+| `eyes_convergence` (Qt and wxWidgets) | Done | | Changes gaze target distance like SFM; centered is neutral. Available on models with eyeballs and an `eyes` attachment. |
 
 ## Physics, Cloth tabs
 
