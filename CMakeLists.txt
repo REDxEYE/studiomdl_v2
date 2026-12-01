@@ -26,7 +26,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Windows")
 
     if (CMAKE_SIZEOF_VOID_P EQUAL 8)
         set(PLATFORM_DEFINES COMPILER_MSVC64 COMPILER_MSVC _AMD64_)
-        if (CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
+        if (MSVC AND CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
             add_compile_options(/Ox /Oi /GL /GF /Gy)
         endif ()
     elseif (CMAKE_SIZEOF_VOID_P EQUAL 4)

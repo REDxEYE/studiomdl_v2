@@ -27,6 +27,10 @@
 #include "tier0/memalloc.h"
 #include "vstdlib/random.h"
 
+#if defined( PLATFORM_WINDOWS_PC )
+#include <mmintrin.h>
+#endif
+
 // Uncomment this to add extra Asserts to check for NANs, uninitialized vecs, etc.
 //#define VECTOR_PARANOIA	1
 
