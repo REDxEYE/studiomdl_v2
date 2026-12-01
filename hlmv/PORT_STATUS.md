@@ -116,6 +116,7 @@ playback, **M** model data (`render/mdl_mesh.cpp`), **P** physics (.phy), **S** 
 | Item | Status | Needs | Notes |
 |---|---|---|---|
 | Flex sliders and controller choices, Reset/Random/Zero/One | Done | | CPU flex; wrinkle maps ignored |
+| `eyes_convergence` (Qt) | Done | | Changes gaze target distance like SFM; centered is neutral. Available on models with eyeballs and an `eyes` attachment. |
 
 ## Physics, Cloth tabs
 

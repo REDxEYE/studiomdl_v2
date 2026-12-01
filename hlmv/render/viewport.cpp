@@ -784,13 +784,29 @@ struct ModelRenderer::Impl
     // model's max eye deflection.
     Vector eyeViewTarget() const
     {
-        const auto name = std::ranges::find_if(m_mesh.info.attachments, [](const std::string &n) { return vstd::iequals(n, "eyes"); });
-        if (name == m_mesh.info.attachments.end())
+        const auto findAttachment = [&](std::string_view key) -> const MdlAttachment * {
+            const auto &names = m_mesh.info.attachments;
+            const auto name = std::ranges::find_if(names, [&](const auto &n) { return vstd::iequals(n, key); });
+            return name == names.end() ? nullptr : &m_mesh.attachments[name - names.begin()];
+        };
+        const auto *attachment = findAttachment("eyes");
+        if (!attachment)
             return m_eye; // shortcut: no "eyes" attachment, so look at the camera; studiorender keeps its last target
-        const auto &attachment = m_mesh.attachments[name - m_mesh.info.attachments.begin()];
-        const auto attToWorld = ConcatTransforms(m_pose[attachment.bone], attachment.local);
+        const auto attachmentFrame = [&](const MdlAttachment &a) { return ConcatTransforms(m_pose[a.bone], a.local); };
+        const auto attToWorld = attachmentFrame(*attachment);
         Vector local = m_settings && m_settings->eyeLook ? VectorTransform(m_eye, InverseAffine(attToWorld)) : Vector(32, 0, 0);
-        const float distance = local.Length();
+        float distance = local.Length();
+        if (m_settings && m_settings->eyeConvergence != 0.f)
+        {
+            // SFM ifm.dll moves the shared target along its ray, before building either eye's iris projection.
+            const auto *left = findAttachment("lefteye");
+            const auto *right = findAttachment("righteye");
+            const float separation = left && right
+                ? attachmentFrame(*left).GetOrigin().DistTo(attachmentFrame(*right).GetOrigin())
+                : 2.5f;
+            const float angle = std::atan2(separation, distance) + DEG2RAD(m_settings->eyeConvergence);
+            distance = separation / std::tan(std::clamp(angle, 0.001f, 1.5706963f));
+        }
         local.NormalizeInPlace();
         const auto controller = [&](std::string_view key) {
             const auto &controllers = m_mesh.flex.controllers;

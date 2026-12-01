@@ -39,6 +39,7 @@ struct ViewportSettings
     bool showNormals = false;
     bool showTangents = false;
     bool eyeLook = false; // SFM hlmv's Enable Eye Look: eyes aim at the camera instead of straight ahead
+    float eyeConvergence = 0.f; // SFM eyes_convergence: degrees added to the view target's convergence angle
     std::vector<int> bodygroups; // selected submodel per body part
     int skin = 0;                // skin family
     std::vector<MdlHitboxSet> hitboxSets; // Bones tab's editable copy of the model's sets

@@ -11,7 +11,7 @@ class FlexPanel
 {
 public:
     FlexPanel(ControlGrid &view, std::function<void()> redraw);
-    void Load(std::vector<FlexController> controllers, ViewportSettings *settings);
+    void Load(std::vector<FlexController> controllers, ViewportSettings *settings, bool eyeConvergence = false);
 
 private:
     void Update();
@@ -22,4 +22,5 @@ private:
     std::vector<FlexController> m_controllers;
     ViewportSettings *m_settings = nullptr;
     int m_page = 0;
+    bool m_eyeConvergence = false;
 };

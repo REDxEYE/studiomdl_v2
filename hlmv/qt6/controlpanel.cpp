@@ -16,6 +16,7 @@
 #include <QClipboard>
 #include <QGuiApplication>
 #include <QDoubleSpinBox>
+#include <QFrame>
 #include <QGroupBox>
 #include <QColorDialog>
 #include <QGridLayout>
@@ -40,12 +41,20 @@ public:
         layout->addLayout(m_toolbar);
         layout->addStretch();
         m_panel.emplace(static_cast<ControlGrid &>(*this), std::move(redraw));
+        const int columns = m_grid->columnCount();
+        for (int column = 2; column < columns; column += 3) {
+            auto *separator = new QFrame(this);
+            separator->setFrameShape(QFrame::VLine);
+            separator->setFrameShadow(QFrame::Plain);
+            separator->setForegroundRole(QPalette::Mid);
+            m_grid->addWidget(separator, 0, column, m_grid->rowCount(), 1);
+        }
         m_toolbar->addStretch();
     }
 
-    void Load(std::vector<FlexController> controllers, ViewportSettings *settings)
+    void Load(std::vector<FlexController> controllers, ViewportSettings *settings, bool eyeConvergence = false)
     {
-        m_panel->Load(std::move(controllers), settings);
+        m_panel->Load(std::move(controllers), settings, eyeConvergence);
     }
 
 private:
@@ -56,13 +65,12 @@ private:
         auto *label = new QLabel(this);
         auto *slider = new QSlider(Qt::Horizontal, this);
         slider->setRange(0, Ticks);
-        slider->setToolTip(QStringLiteral("Flex Scale"));
         connect(slider, &QSlider::valueChanged, this, [changed = std::move(changed)](int tick) {
             changed(float(tick) / Ticks);
         });
-        m_grid->addWidget(label, row, 2 * column, Qt::AlignVCenter);
-        m_grid->addWidget(slider, row, 2 * column + 1);
-        m_grid->setColumnStretch(2 * column + 1, 1);
+        m_grid->addWidget(label, row, 3 * column, Qt::AlignVCenter);
+        m_grid->addWidget(slider, row, 3 * column + 1);
+        m_grid->setColumnStretch(3 * column + 1, 1);
         m_sliders.emplace_back(label, slider);
     }
 
@@ -72,6 +80,10 @@ private:
         const auto text = ToQt(name);
         label->setText(text);
         label->setToolTip(text);
+        slider->setToolTip(name == "eyes_convergence"
+                               ? QStringLiteral("Eye convergence: −45° to +45°; center is neutral")
+                               : QStringLiteral("Flex Scale"));
+        slider->setAccessibleName(text);
         const QSignalBlocker block(slider);
         slider->setValue(qRound(value * Ticks));
         slider->setEnabled(enabled);
@@ -1023,7 +1035,10 @@ void ControlPanel::OnLoadModel(const MdlMesh &mesh, const QString &path) {
     m_pAttachmentsWindow->OnLoadModel(info);
     m_pJiggleWindow->OnLoadModel(FromQt(path), info.bones);
 
-    m_flexPanel->Load(mesh.flex.controllers, &m_settings);
+    const bool eyeConvergence = !mesh.eyeballs.empty() && std::ranges::any_of(info.attachments, [](const auto &name) {
+        return vstd::iequals(name, "eyes");
+    });
+    m_flexPanel->Load(mesh.flex.controllers, &m_settings, eyeConvergence);
 }
 
 StudioAnimation* ControlPanel::anim() const {
