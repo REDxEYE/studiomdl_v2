@@ -100,9 +100,9 @@ jobs:
           arch: win64_msvc2022_64
           cache: true
 
-      - name: Install liblzma
+      - name: Install liblzma and OpenGL extension headers
         shell: bash
-        run: vcpkg install liblzma:x64-windows
+        run: vcpkg install liblzma:x64-windows opengl-registry:x64-windows
 
       - name: Configure
         shell: bash
@@ -136,6 +136,90 @@ jobs:
         with:
           name: windows-x64-hlmv
           path: dist
+
+  build-hlmv-wx:
+    name: build-hlmv-wx (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-latest
+            executable: hlmv_wx.exe
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            executable: hlmv_wx
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        run: vcpkg install liblzma:x64-windows-static-md opengl-registry:x64-windows-static-md
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14 ninja-build pkg-config libgtk-3-dev libgl-dev libegl-dev libglu1-mesa-dev liblzma-dev
+
+      - name: Build and install static wxWidgets
+        run: |
+          version=3.2.11
+          archive="wxWidgets-$version.tar.bz2"
+          curl -fL --retry 3 -o "$archive" "https://github.com/wxWidgets/wxWidgets/releases/download/v$version/$archive"
+          echo "6a129015bce2e914e4bf61ec4411854ad962801d47e92f2eb8340adb6a90af08  $archive" | sha256sum -c -
+          tar -xjf "$archive"
+          cmake -S "wxWidgets-$version" -B wx-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$PWD/wx-install" \
+            -DwxBUILD_SHARED=OFF -DwxBUILD_INSTALL=ON -DwxUSE_OPENGL=ON \
+            -DwxUSE_MEDIACTRL=OFF -DwxUSE_WEBVIEW=OFF
+          cmake --build wx-build
+          cmake --install wx-build
+
+      - name: Build wx HLMV
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            platform=(-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
+                      "-DCMAKE_TOOLCHAIN_FILE=$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+                      -DVCPKG_TARGET_TRIPLET=x64-windows-static-md)
+          else
+            platform=(-DCMAKE_CXX_COMPILER=g++-14)
+          fi
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "${platform[@]}" \
+            "-DCMAKE_PREFIX_PATH=$PWD/wx-install" -DSTUDIOMDL_BUILD_HLMV_WX=ON \
+            -DSTUDIOMDL_BUILD_HLMV=OFF -DSTUDIOMDL_BUILD_SFM_GL_PROBE=OFF \
+            -DSTUDIOMDL_BUILD_CLI=OFF -DSTUDIOMDL_BUILD_TESTS=OFF
+          cmake --build build --target hlmv_wx
+
+      - name: Verify no shared wxWidgets dependency
+        env:
+          VIEWER: build/hlmv/${{ matrix.executable }}
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            MSYS2_ARG_CONV_EXCL='*' dumpbin /DEPENDENTS "$VIEWER" > imports.txt
+          else
+            objdump -p "$VIEWER" | grep NEEDED > imports.txt
+          fi
+          cat imports.txt
+          if grep -Eiq 'wx[^[:space:]]*\.(dll|so)' imports.txt; then
+            echo "::error::hlmv_wx links shared wxWidgets"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}-hlmv-wx
+          path: build/hlmv/${{ matrix.executable }}
+          if-no-files-found: error
 
   build-linux:
     runs-on: ubuntu-latest

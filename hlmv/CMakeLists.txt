@@ -12,6 +12,12 @@ target_include_directories(hlmv_render PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/render
 target_compile_definitions(hlmv_render PUBLIC STATIC_TIER0) # consumers include SDK headers through mdl_mesh.h
 # bonesetup/utils/mathlib: the engine's animation code (IBoneSetup, CIKContext, CStudioHdr) used by studio_anim.cpp
 target_include_directories(hlmv_render SYSTEM PUBLIC ${OPENGL_INCLUDE_DIR})
+if (WIN32)
+    # The Microsoft SDK has GL/gl.h but not the Khronos extension header.
+    find_path(HLMV_GL_EXT_INCLUDE_DIR NAMES GL/glext.h
+              DOC "Khronos OpenGL headers (vcpkg port: opengl-registry)" REQUIRED)
+    target_include_directories(hlmv_render SYSTEM PUBLIC "${HLMV_GL_EXT_INCLUDE_DIR}")
+endif ()
 target_link_libraries(hlmv_render PRIVATE bonesetup utils mathlib filesystem_stdio_v2_static tier2 tier1 tier0 togl_translator)
 if (MINGW)
     target_link_libraries(hlmv_render PRIVATE stdc++exp)
