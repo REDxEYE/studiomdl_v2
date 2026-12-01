@@ -22,6 +22,7 @@ struct ShaderCombo
 {
     std::string vs, ps;
     uint32_t vsStatic = 0, vsDynamic = 0, psStatic = 0, psDynamic = 0;
+    bool wrinkle = false; // Phong PS consumes signed wrinkle in TEXCOORD5.w
     auto operator<=>(const ShaderCombo &) const = default;
 };
 
@@ -32,6 +33,7 @@ struct ShaderProgram
     ShaderCombo combo;
     int position = -1, uv = -1, normal = -1, tangent = -1, color = -1;
     int delta = -1, deltaNormal = -1; // POSITION1 / NORMAL1 flex delta streams, fed a constant zero
+    int wrinkle = -1;
     bool lit = false;      // vertex lighting applied (the probe's lighting check)
     bool specular = false; // output depends on FrameState::specular (the probe's highlight check)
 };

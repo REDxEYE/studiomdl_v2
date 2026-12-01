@@ -15,6 +15,7 @@ struct Vertex
     float uv[2];
     float normal[3];
     float tangent[4];
+    float wrinkle = 0;
 };
 
 struct MeshBatch

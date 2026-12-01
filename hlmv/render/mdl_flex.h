@@ -1,7 +1,6 @@
 #pragma once
 
-// CPU flex (vertex animation), following Source's software path: CStudioHdr::RunFlexRulesOld (flex
-// controllers -> flex descriptor weights) and studiorender's R_StudioFlexVerts (weights -> vertex deltas).
+// Source flex rules (controllers -> descriptor weights) and software vertex deformation.
 
 #include <array>
 #include <cstdint>
@@ -39,6 +38,7 @@ struct FlexVertex
     float position[3];   // bind-space deltas
     float normal[3];
     float speed, side;   // 0..1
+    float wrinkle;       // signed stretch (+) or compression (-)
 };
 
 struct MeshFlex
@@ -58,6 +58,9 @@ struct MdlFlexData
 
 // Controller values in controller units (min..max) -> one weight per flex descriptor.
 std::vector<float> RunFlexRules(const MdlFlexData &flex, std::span<const float> controllers);
+
+// Ramp the stereo pair to target weights and drop negligible morphs as studiorender does.
+std::array<float, 2> FlexTargetWeights(const MeshFlex &mesh, std::span<const float> weights);
 
 // base + weighted deltas -> out (same size as base), in bind space; skinning follows, as in studiorender.
 void ApplyFlexes(const MdlFlexData &flex, std::span<const float> descWeights, std::span<const Vertex> base,

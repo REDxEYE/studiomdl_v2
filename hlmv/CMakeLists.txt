@@ -6,6 +6,7 @@ add_library(hlmv_render STATIC
         render/viewport.cpp render/mdl_mesh.cpp render/mdl_flex.cpp render/studio_anim.cpp render/game_filesystem.cpp
         render/texture_upload.cpp render/material_system.cpp render/material_proxies.cpp render/vmt_patch.cpp render/sfm_shaders.cpp
         render/mdl_jiggle.cpp
+        render/hardware_flex.cpp
         render/render_math.cpp render/render_gl.cpp render/model_session.cpp render/viewer_logic.cpp
         ${PROJECT_SOURCE_DIR}/studiomdl/filesystem_init.cpp)
 target_include_directories(hlmv_render PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/render ${PROJECT_SOURCE_DIR}/include)

@@ -15,6 +15,7 @@
 
 #include "viewport.h"
 #include "material_system.h"
+#include "hardware_flex.h"
 #include "render_gl.h"
 #include "tier1_v2/path_utils.hpp"
 #include "tier1_v2/string_utils.hpp"
@@ -162,7 +163,7 @@ struct ModelRenderer::Impl
             m_vertices.allocate(quad, sizeof(quad));
         else
         {
-            // Skinned or flexed models rebuild the buffer from the bind pose every pose change; normal overlays read it.
+            // Frame the initial CPU pose, then use GPU deformation for flexed models where available.
             m_pose = m_mesh.bones;
             const bool skinned = !m_mesh.weights.empty();
             // The engine draws sequence poses, not mstudiobone_t's default pose, so frame what is drawn.
@@ -176,7 +177,16 @@ struct ModelRenderer::Impl
             const auto &vertices = skinned ? m_skinnedVertices : m_mesh.vertices;
             const auto &indices = m_mesh.indices; // kept to list the selected submodels' vertices for normal overlays
             if (skinned || !m_mesh.flex.flexes.empty())
+            {
                 m_vertices.setUsagePattern(GlBuffer::DynamicDraw);
+                if (!m_mesh.flex.flexes.empty())
+                {
+                    auto hardware = std::make_unique<HardwareFlex>();
+                    if (hardware->initialize(m_mesh))
+                        m_hardwareFlex = std::move(hardware);
+                }
+            }
+            m_vertices.bind();
             m_vertices.allocate(vertices.data(), int(vertices.size() * sizeof(Vertex)));
             if (!m_indices.create() || !m_indices.bind())
             {
@@ -344,8 +354,18 @@ struct ModelRenderer::Impl
         {
             const auto add = [&](GlProgram::Stage stage, const std::string &name, uint32_t s, uint32_t d) {
                 const auto path = vstd::paths::to_fs(m_shaderDirectory) / (name + ".vcs");
-                const auto text = togl::LoadVcsShader(path, s, d);
-                if (!program.addShaderFromSourceCode(stage, text.c_str()))
+                auto text = togl::LoadVcsShader(path, s, d);
+                if (stage == GlProgram::Vertex && combo->wrinkle)
+                {
+                    // The non-morphing VS receives pre-deformed vertices; supply the stock PS's wrinkle interpolant.
+                    const auto main = text.find("void main()");
+                    if (main == std::string::npos || text.find("varying vec4 oT5;") == std::string::npos)
+                        throw std::runtime_error("Phong vertex shader lacks the expected wrinkle output");
+                    text.replace(main, sizeof("void main()") - 1, "void hlmvPhongMain()");
+                    text += "\nattribute float hlmvWrinkle;\n"
+                            "void main() { hlmvPhongMain(); oT5.w = hlmvWrinkle; }\n";
+                }
+                if (!program.addShaderFromSourceCode(stage, text))
                     throw std::runtime_error(program.log());
                 std::fprintf(stderr, "Loaded VCS: %s static %u dynamic %u\n", name.c_str(), s, d);
             };
@@ -704,6 +724,11 @@ struct ModelRenderer::Impl
         if (s.showNormals || (s.showTangents && m_mesh.hasTangents))
         {
             // shortcut: immediate-mode lines every frame; cache a line buffer if dense models get slow.
+            if (m_debugVerticesDirty)
+            {
+                deformCpu();
+                m_debugVerticesDirty = false;
+            }
             const auto &vertices = currentVertices();
             const float length = s.originAxisLength * 0.1f;
             hlmv_gl::glBegin(GL_LINES);
@@ -1110,6 +1135,8 @@ struct ModelRenderer::Impl
         }
         if (inputs.tangent >= 0)
             attribute(inputs.tangent, offsetof(Vertex, tangent), 4);
+        if (inputs.wrinkle >= 0)
+            attribute(inputs.wrinkle, offsetof(Vertex, wrinkle), 1);
         if (inputs.color >= 0)
             program.setAttributeValue(inputs.color, Vector4D{1, 1, 1, 1});
         for (const int delta : {inputs.delta, inputs.deltaNormal})
@@ -1148,6 +1175,8 @@ struct ModelRenderer::Impl
             hlmv_gl::glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         if (inputs.tangent >= 0)
             program.disableAttributeArray(inputs.tangent);
+        if (inputs.wrinkle >= 0)
+            program.disableAttributeArray(inputs.wrinkle);
         program.disableAttributeArray(inputs.uv);
         program.disableAttributeArray(inputs.position);
         if (m_materials.empty())
@@ -1169,7 +1198,9 @@ struct ModelRenderer::Impl
         for (size_t i = 0; i < controllers.size(); ++i)
             controllers[i] = m_settings->flexRaw[i] * (flex.controllers[i].max - flex.controllers[i].min) + flex.controllers[i].min;
         m_flexWeights = RunFlexRules(flex, controllers);
-        ApplyFlexes(flex, m_flexWeights, m_mesh.vertices, m_flexedVertices);
+        m_cpuFlexDirty = true;
+        if (m_hardwareFlex)
+            m_hardwareFlex->setWeights(flex, m_flexWeights);
         m_geometryDirty = true;
     }
 
@@ -1181,7 +1212,16 @@ struct ModelRenderer::Impl
         return m_flexedVertices.empty() ? m_mesh.vertices : m_flexedVertices;
     }
 
-    // HLMV's SetUpBones + software skinning: pose the skeleton, then rebuild the vertex buffer.
+    void deformCpu()
+    {
+        if (std::exchange(m_cpuFlexDirty, false))
+            ApplyFlexes(m_mesh.flex, m_flexWeights, m_mesh.vertices, m_flexedVertices);
+        const auto &base = m_flexedVertices.empty() ? m_mesh.vertices : m_flexedVertices;
+        if (!m_mesh.weights.empty())
+            SkinVertices(m_mesh, base, m_pose, m_skinnedVertices);
+    }
+
+    // HLMV's SetUpBones, followed by GPU deformation or the legacy software path.
     void updateGeometry()
     {
         applyFlexes();
@@ -1194,9 +1234,13 @@ struct ModelRenderer::Impl
         if (!m_geometryDirty)
             return;
         m_geometryDirty = false;
-        const auto &base = m_flexedVertices.empty() ? m_mesh.vertices : m_flexedVertices;
-        if (!m_mesh.weights.empty())
-            SkinVertices(m_mesh, base, m_pose, m_skinnedVertices);
+        if (m_hardwareFlex)
+        {
+            m_hardwareFlex->deform(m_mesh, m_pose, m_vertices);
+            m_debugVerticesDirty = true;
+            return;
+        }
+        deformCpu();
         const auto &vertices = currentVertices();
         m_vertices.bind();
         m_vertices.write(0, vertices.data(), int(vertices.size() * sizeof(Vertex)));
@@ -1368,6 +1412,7 @@ struct ModelRenderer::Impl
     };
     std::optional<BoneDrag> m_boneDrag;
     bool m_geometryDirty = false;
+    bool m_cpuFlexDirty = false, m_debugVerticesDirty = false;
     std::vector<uint32_t> m_drawnVertices; // vertices of the selected submodels, for normal overlays
     std::optional<std::vector<int>> m_drawnFor; // bodygroups m_drawnVertices was built for
     int m_drawCalls = 0;                        // glDrawElements calls in the last drawScene
@@ -1397,6 +1442,7 @@ struct ModelRenderer::Impl
     std::vector<int> m_materialProgram; // program index per MDL texture
     int m_checkerProgram = -1;
     GlBuffer m_vertices;
+    std::unique_ptr<HardwareFlex> m_hardwareFlex;
     GlBuffer m_indices{GlBuffer::IndexBuffer};
     GlTexture m_texture{GlTexture::Target2D};
     // shortcut: always SFM's stdshader_dx9; choose the set per game (e.g. a Garry's Mod port) once one exists.

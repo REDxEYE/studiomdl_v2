@@ -119,6 +119,13 @@ std::vector<float> RunFlexRules(const MdlFlexData &flex, std::span<const float> 
     return dest;
 }
 
+std::array<float, 2> FlexTargetWeights(const MeshFlex &mesh, std::span<const float> weights)
+{
+    const float left = RampFlexWeight(mesh, weights[mesh.desc]);
+    const float right = mesh.pair ? RampFlexWeight(mesh, weights[mesh.pair]) : left;
+    return std::abs(left) < 0.001f && std::abs(right) < 0.001f ? std::array{0.f, 0.f} : std::array{left, right};
+}
+
 void ApplyFlexes(const MdlFlexData &flex, std::span<const float> weights, std::span<const Vertex> base,
                  std::vector<Vertex> &out)
 {
@@ -128,9 +135,8 @@ void ApplyFlexes(const MdlFlexData &flex, std::span<const float> weights, std::s
     for (const auto &mesh : flex.flexes)
     {
         // A static viewer has no lagged weights, so studiorender's w2/w4 equal w1/w3.
-        const float w1 = RampFlexWeight(mesh, weights[mesh.desc]);
-        const float w3 = mesh.pair ? RampFlexWeight(mesh, weights[mesh.pair]) : w1;
-        if (std::abs(w1) < 0.001f && std::abs(w3) < 0.001f)
+        const auto [w1, w3] = FlexTargetWeights(mesh, weights);
+        if (w1 == 0.f && w3 == 0.f)
             continue;
         for (const auto &v : mesh.vertices)
         {
@@ -144,6 +150,7 @@ void ApplyFlexes(const MdlFlexData &flex, std::span<const float> weights, std::s
                 target.normal[i] += dn[i];
                 target.tangent[i] += dn[i]; // studiorender adds the normal delta to tangentS too
             }
+            target.wrinkle += v.wrinkle * w;
             touched[v.vertex] = true;
         }
     }

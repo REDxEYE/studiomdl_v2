@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 #include "material_system.h"
@@ -109,6 +110,7 @@ struct GenericMaterial : Material
 {
     std::vector<std::pair<int, std::unique_ptr<GlTexture>>> textures; // sampler unit, texture
     std::map<int, Vector4D> psConstants, vsConstants;                    // pc / vc register, value
+    std::array<GlTexture *, 4> wrinkleFallbacks{};
     bool opacityFromBaseAlpha = false;
     // c1's inputs before GammaToLinear, so proxies can replace $color/$color2/$alpha per frame
     Vector4D color{1, 1, 1, 1}, color2{1, 1, 1, 1};
@@ -257,6 +259,7 @@ void InitStandard(ShaderProgram &state, Inputs inputs, bool lights)
     state.normal = eye ? -1 : program.attributeLocation("v1");
     state.tangent = tangents ? program.attributeLocation("v4") : teethBump ? program.attributeLocation("v3") : -1;
     state.color = inputs == Inputs::Generic ? program.attributeLocation("v2") : -1;
+    state.wrinkle = program.attributeLocation("hlmvWrinkle");
     // Flex delta streams (POSITION1, NORMAL1): vertices arrive already flexed.
     state.delta = eye ? program.attributeLocation("v2") : teeth ? program.attributeLocation(teethBump ? "v4" : "v3") : -1;
     state.deltaNormal = teeth ? program.attributeLocation(teethBump ? "v5" : "v4") : -1;
@@ -421,6 +424,10 @@ public:
     {
         auto &material = static_cast<GenericMaterial &>(base);
         BindMaterial(state.gl, material);
+        if (material.combo.wrinkle)
+            for (size_t i = 0; i < material.wrinkleFallbacks.size(); ++i)
+                if (auto *texture = material.wrinkleFallbacks[i])
+                    material.BindTexture(*texture, 9 + int(i));
         ApplyProxies(state.gl, material, 0);
         if (!frame.specular) // the probe's highlight check: Phong boost off
             state.gl.setUniformValue("pc[19]", WithW(material.psConstants[19].AsVector3D(), 0));
@@ -779,7 +786,20 @@ private:
             else
                 out->ignored.push_back("$bumpmapalphaphongmask (SFM cannot separate Phong and envmap normal alpha, or GL lacks swizzle)");
         }
-        params.getTexture(out->addTexture(3), "$bumpmap", kFlatNormal, false, nullptr, opaqueNormalAlpha);
+        auto &normal = out->addTexture(3);
+        params.getTexture(normal, "$bumpmap", kFlatNormal, false, nullptr, opaqueNormalAlpha);
+        // The SFM Phong pixel shader samples compression at negative weights and stretch at positive weights.
+        for (const auto &[unit, key, fallback] : {
+                 std::tuple{9, "$compress", &out->base}, std::tuple{10, "$stretch", &out->base},
+                 std::tuple{11, "$bumpcompress", &normal}, std::tuple{12, "$bumpstretch", &normal}})
+            if (params.has(key))
+            {
+                params.getTexture(out->addTexture(unit), key, unit < 11 ? kWhite : kFlatNormal, unit < 11,
+                                  nullptr, unit >= 11 && opaqueNormalAlpha);
+                combo.wrinkle = true;
+            }
+            else
+                out->wrinkleFallbacks[unit - 9] = fallback;
         const bool selfIllumMask = selfIllum && texture(14, "$selfillummask", kWhite, false);
         if (selfIllum && !selfIllumMask)
             UploadSolidColor(out->addTexture(14), kBlack);
@@ -822,7 +842,8 @@ private:
         combo.vsStatic = StaticComboId(combo.vs, {{"DOPIXELFOG", pixelFog}});
         combo.psStatic = StaticComboId(combo.ps, {
             {"CUBEMAP", envmap}, {"SELFILLUM", selfIllum}, {"SELFILLUMFRESNEL", selfIllumFresnel}, {"LIGHTWARPTEXTURE", lightwarp},
-            {"PHONGWARPTEXTURE", phongWarp}, {"DETAIL_BLEND_MODE", uint32_t(std::max(detailMode, 0))}, {"DETAILTEXTURE", detailMode >= 0},
+            {"PHONGWARPTEXTURE", phongWarp}, {"WRINKLEMAP", combo.wrinkle}, {"DETAIL_BLEND_MODE", uint32_t(std::max(detailMode, 0))},
+            {"DETAILTEXTURE", detailMode >= 0},
             {"RIMLIGHT", rimLight}, {"PHONG_HALFLAMBERT", phongHalfLambert}});
         combo.psDynamic = phongPsOneLight;
         return out;

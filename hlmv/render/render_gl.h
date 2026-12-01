@@ -42,12 +42,17 @@ using Resolve = Proc (*)(void*, const char*);
     X(glShaderSource, PFNGLSHADERSOURCEPROC) X(glUniform1f, PFNGLUNIFORM1FPROC) X(glUniform1i, PFNGLUNIFORM1IPROC) \
     X(glUniform4fv, PFNGLUNIFORM4FVPROC) X(glUseProgram, PFNGLUSEPROGRAMPROC) \
     X(glVertexAttrib4fv, PFNGLVERTEXATTRIB4FVPROC) X(glVertexAttribPointer, PFNGLVERTEXATTRIBPOINTERPROC)
+#define HLMV_GL_OPTIONAL(X) \
+    X(glTexBuffer, PFNGLTEXBUFFERPROC) X(glBindBufferBase, PFNGLBINDBUFFERBASEPROC) \
+    X(glTransformFeedbackVaryings, PFNGLTRANSFORMFEEDBACKVARYINGSPROC) \
+    X(glBeginTransformFeedback, PFNGLBEGINTRANSFORMFEEDBACKPROC) X(glEndTransformFeedback, PFNGLENDTRANSFORMFEEDBACKPROC)
 
 struct Dispatch {
 #define HLMV_GL_FIELD(name, type) type name{};
 #define HLMV_GL_CORE_FIELD(name) HLMV_GL_FIELD(name, decltype(&::name))
     HLMV_GL_CORE(HLMV_GL_CORE_FIELD)
     HLMV_GL_EXT(HLMV_GL_FIELD)
+    HLMV_GL_OPTIONAL(HLMV_GL_FIELD)
 #undef HLMV_GL_CORE_FIELD
 #undef HLMV_GL_FIELD
     void load(Resolve resolve, void* data);
@@ -70,12 +75,13 @@ template<auto Member> struct Entry {
 #define HLMV_GL_CALL(name, ...) inline constexpr Entry<&Dispatch::name> name{};
 HLMV_GL_CORE(HLMV_GL_CALL)
 HLMV_GL_EXT(HLMV_GL_CALL)
+HLMV_GL_OPTIONAL(HLMV_GL_CALL)
 #undef HLMV_GL_CALL
 } // namespace hlmv_gl
 
 class GlTexture {
 public:
-    enum Target : GLenum { Target2D = GL_TEXTURE_2D, TargetCubeMap = GL_TEXTURE_CUBE_MAP };
+    enum Target : GLenum { Target2D = GL_TEXTURE_2D, TargetCubeMap = GL_TEXTURE_CUBE_MAP, TargetBuffer = GL_TEXTURE_BUFFER };
     // Uploads may occur inside a draw. Preserve the current sampler unit's binding.
     class Binding {
     public:
@@ -112,7 +118,7 @@ private:
 
 class GlBuffer {
 public:
-    enum Target : GLenum { VertexBuffer = GL_ARRAY_BUFFER, IndexBuffer = GL_ELEMENT_ARRAY_BUFFER };
+    enum Target : GLenum { VertexBuffer = GL_ARRAY_BUFFER, IndexBuffer = GL_ELEMENT_ARRAY_BUFFER, TextureBuffer = GL_TEXTURE_BUFFER };
     static constexpr GLenum DynamicDraw = GL_DYNAMIC_DRAW;
     explicit GlBuffer(Target target = VertexBuffer) : m_target(target) {}
     ~GlBuffer();
@@ -120,6 +126,7 @@ public:
     GlBuffer& operator=(const GlBuffer&) = delete;
     bool create();
     bool bind() const;
+    GLuint id() const { return m_id; }
     void release() const { hlmv_gl::glBindBuffer(m_target, 0); }
     void setUsagePattern(GLenum usage) { m_usage = usage; }
     void allocate(const void* data, GLsizeiptr size) const { hlmv_gl::glBufferData(m_target, size, data, m_usage); }
@@ -139,6 +146,12 @@ public:
     GlProgram& operator=(const GlProgram&) = delete;
     bool addShaderFromSourceCode(Stage stage, std::string_view source);
     bool addShaderFromSourceFile(Stage stage, std::string_view path);
+    template<size_t N> bool captureVaryings(const char *const (&names)[N]) const {
+        if (!m_id || m_linked)
+            return false;
+        hlmv_gl::glTransformFeedbackVaryings(m_id, GLsizei(N), names, GL_INTERLEAVED_ATTRIBS);
+        return true;
+    }
     bool link();
     bool bind() const;
     void release() const { hlmv_gl::glUseProgram(0); }

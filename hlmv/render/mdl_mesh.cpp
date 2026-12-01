@@ -398,7 +398,7 @@ namespace {
 
     // One mesh's vertex animations; vertex indices are mesh-relative, like studiorender's mesh vertex data.
     void ReadMeshFlexes(const StudioFile &mdl, const mstudiomesh_t* mesh, const size_t firstVertex,
-                        const int meshVertexCount, MdlFlexData &flex) {
+                        const int meshVertexCount, const float wrinkleScale, MdlFlexData &flex) {
         mdl.CheckTable(mesh->numflexes, [&](int i) { return mesh->pFlex(i); });
         for (int i = 0; i < mesh->numflexes; ++i) {
             const auto* record = mesh->pFlex(i);
@@ -422,11 +422,12 @@ namespace {
                 auto* in = anim(j);
                 // On disk the deltas are float16 (studiorender converts them to fixed point at load time).
                 const auto delta = in->GetDeltaFloat(), normal = in->GetNDeltaFloat();
-                if (in->index >= meshVertexCount || !Finite(delta) || !Finite(normal))
+                const float wrinkleDelta = wrinkle ? record->pVertanimWrinkle(j)->GetWrinkleDeltaFixed(wrinkleScale) : 0.f;
+                if (in->index >= meshVertexCount || !Finite(delta) || !Finite(normal) || !std::isfinite(wrinkleDelta))
                     mdl.Fail("invalid flex vertex");
                 meshFlex.vertices.push_back({
                     uint32_t(firstVertex + in->index), {delta.x, delta.y, delta.z}, {normal.x, normal.y, normal.z},
-                    in->speed / 255.f, in->side / 255.f
+                    in->speed / 255.f, in->side / 255.f, wrinkleDelta
                 });
             }
             flex.flexes.push_back(std::move(meshFlex));
@@ -545,7 +546,7 @@ MdlMesh LoadMdlMesh(const std::string_view path) {
                     mdl.Fail("mesh vertices outside model");
                 const auto indexStart = result.indices.size();
                 AppendMeshIndices(vtx, lod->pMesh(meshID), modelFirst + first, count, result.indices);
-                ReadMeshFlexes(mdl, mesh, modelFirst + first, count, result.flex);
+                ReadMeshFlexes(mdl, mesh, modelFirst + first, count, hdr->VertAnimFixedPointScale(), result.flex);
                 if (result.indices.size() != indexStart) {
                     const int slot = mesh->material;
                     if (slot < 0 || slot >= skinCount)
@@ -638,7 +639,8 @@ void SkinVertices(const MdlMesh &mesh, const std::span<const Vertex> base,
             .position = {position.x, position.y, position.z, 1},
             .uv = {in.uv[0], in.uv[1]},
             .normal = {normal.x, normal.y, normal.z},
-            .tangent = {tangent.x, tangent.y, tangent.z, in.tangent[3]}
+            .tangent = {tangent.x, tangent.y, tangent.z, in.tangent[3]},
+            .wrinkle = in.wrinkle
         };
     }
 }

@@ -13,6 +13,9 @@ void Dispatch::load(Resolve resolve, void* data)
     HLMV_GL_CORE(LOAD)
     HLMV_GL_EXT(LOAD)
 #undef LOAD
+#define LOAD_OPTIONAL(name, ...) name = reinterpret_cast<decltype(name)>(resolve(data, #name));
+    HLMV_GL_OPTIONAL(LOAD_OPTIONAL)
+#undef LOAD_OPTIONAL
 }
 
 void GlTexture::initialize(int width, int height)
