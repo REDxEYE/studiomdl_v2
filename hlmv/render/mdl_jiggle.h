@@ -11,8 +11,7 @@
 #include <string_view>
 #include <vector>
 
-// mstudiojigglebone_t field for field (angles in radians, as stored); defaults are studiomdl's for a new
-// is_flexible rule.
+// mstudiojigglebone_t field for field (angles in radians, as stored), with editor defaults for a new rule.
 struct JiggleParams
 {
     enum Flag : uint32_t
@@ -22,11 +21,11 @@ struct JiggleParams
     };
     uint32_t flags = Flexible | LengthConstraint;
     float length = 10, tipMass = 0;
-    float yawStiffness = 100, yawDamping = 0, pitchStiffness = 100, pitchDamping = 0, alongStiffness = 100, alongDamping = 0;
+    float yawStiffness = 100, yawDamping = 5, pitchStiffness = 100, pitchDamping = 5, alongStiffness = 100, alongDamping = 5;
     float angleLimit = 0;
     float minYaw = 0, maxYaw = 0, yawFriction = 0, yawBounce = 0;
     float minPitch = 0, maxPitch = 0, pitchFriction = 0, pitchBounce = 0;
-    float baseMass = 0, baseStiffness = 100, baseDamping = 0;
+    float baseMass = 0, baseStiffness = 100, baseDamping = 5;
     float baseMinLeft = -100, baseMaxLeft = 100, baseLeftFriction = 0;
     float baseMinUp = -100, baseMaxUp = 100, baseUpFriction = 0;
     float baseMinForward = -100, baseMaxForward = 100, baseForwardFriction = 0;
