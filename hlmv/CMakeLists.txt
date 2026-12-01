@@ -24,7 +24,7 @@ if (MINGW)
 endif ()
 
 if (STUDIOMDL_BUILD_HLMV OR STUDIOMDL_BUILD_HLMV_WX)
-    add_library(hlmv_gui STATIC gui/flex_panel.cpp gui/material_panel.cpp gui/model_panel.cpp
+    add_library(hlmv_gui STATIC gui/flex_panel.cpp gui/jiggle_panel.cpp gui/material_panel.cpp gui/model_panel.cpp
                 gui/qc_panel.cpp gui/render_panel.cpp gui/sequence_panel.cpp)
     target_include_directories(hlmv_gui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/gui)
     target_link_libraries(hlmv_gui PUBLIC hlmv_render)

@@ -2,6 +2,7 @@
 
 #include "controlpanel.h"
 #include "flex_panel.h"
+#include "jiggle_panel.h"
 #include "material_panel.h"
 #include "model_panel.h"
 #include "qc_panel.h"
@@ -25,6 +26,7 @@
 #include <QOpenGLWidget>
 #include <QSignalBlocker>
 #include <QScrollArea>
+#include <QTabWidget>
 #include <QVBoxLayout>
 
 #include "qt_types.h"
@@ -715,7 +717,7 @@ public:
         connect(box, &QCheckBox::clicked, box, std::move(changed));
         m_grid->addWidget(box, cell.row, cell.column, 1, cell.span);
         return {[box](bool checked) { box->setChecked(checked); },
-                [box](bool shown) { box->setVisible(shown); }};
+                [box](bool shown) { box->setVisible(shown); }, [box](bool enabled) { box->setEnabled(enabled); }};
     }
 
     ButtonField AddButton(QcCell cell, const char *label, std::function<void()> clicked) override
@@ -786,12 +788,14 @@ public:
                 }};
     }
 
-    NumberField AddNumber(QcCell cell, std::function<void(float)> changed) override
+    NumberField AddNumber(QcCell cell, std::function<void(float)> changed, const char *label,
+                          float min, float max) override
     {
-        auto *spin = new QDoubleSpinBox(this);
-        spin->setRange(-100000, 100000);
+        auto *row = Row(cell, label);
+        auto *spin = new QDoubleSpinBox(row);
+        spin->setRange(min, max);
         spin->setDecimals(3);
-        m_grid->addWidget(spin, cell.row, cell.column, 1, cell.span);
+        row->layout()->addWidget(spin);
         connect(spin, &QDoubleSpinBox::valueChanged, spin, [changed = std::move(changed)](double value) {
             changed(float(value));
         });
@@ -799,12 +803,24 @@ public:
                     const QSignalBlocker blocked(spin);
                     spin->setSingleStep(step);
                     spin->setValue(value);
-                }, [spin](bool shown) { spin->setVisible(shown); }};
+                }, [row](bool shown) { row->setVisible(shown); }, [row](bool enabled) { row->setEnabled(enabled); }};
+    }
+
+    QcFormView &AddPage(QcCell cell, const char *title) override
+    {
+        if (!m_book) {
+            m_book = new QTabWidget(this);
+            m_grid->addWidget(m_book, cell.row, cell.column, cell.height, cell.span);
+        }
+        auto *page = new QtQcForm(m_book);
+        m_book->addTab(page, QString::fromUtf8(title));
+        return *page;
     }
 
     std::optional<IkRulePanel> ik;
     std::optional<SequencePanel> sequence;
     std::optional<MaterialPanel> materials;
+    std::optional<JigglePanel> jiggle;
 
 private:
     QWidget *Row(QcCell cell, const char *label)
@@ -819,6 +835,7 @@ private:
     }
 
     QGridLayout *m_grid = new QGridLayout(this);
+    QTabWidget *m_book = nullptr;
 };
 
 void ControlPanel::SetupSequenceWindow(mxTab *tabs) {
@@ -859,9 +876,11 @@ void ControlPanel::SetupBoneControlWindow(mxTab* pTab) {
 }
 
 void ControlPanel::SetupJiggleWindow(mxTab* pTab) {
-    m_pJiggleWindow = new CJiggleWindow(this, m_settings);
-    AddScrollableTab(pTab, m_pJiggleWindow, "Jiggle Bones");
-    m_pJiggleWindow->Init();
+    m_jigglePanel = new QtQcForm(this);
+    m_jigglePanel->jiggle.emplace(*m_jigglePanel, [this] { redraw(); }, [this](std::string_view error) {
+        QMessageBox::critical(this, QStringLiteral("Save MDL"), ToQt(error));
+    });
+    AddScrollableTab(pTab, m_jigglePanel, "Jiggle Bones");
 }
 
 void ControlPanel::SetupAttachmentsWindow(mxTab* pTab) {
@@ -1034,7 +1053,7 @@ void ControlPanel::OnLoadModel(const MdlMesh &mesh, const QString &path) {
     m_ikRule->ik->SetBones(info.bones);
     m_pBoneWindow->OnLoadModel(mesh);
     m_pAttachmentsWindow->OnLoadModel(info);
-    m_pJiggleWindow->OnLoadModel(FromQt(path), info.bones);
+    m_jigglePanel->jiggle->Load(FromQt(path), info.bones, &m_settings);
 
     m_flexPanel->Load(FlexPanelData(mesh), &m_settings);
 }
@@ -1075,6 +1094,7 @@ void ControlPanel::OnUnloadModel() {
     m_ikRule->ik->SetBones({});
     m_settings.bodygroups.clear();
     m_materialsPanel->materials->Unload();
+    m_jigglePanel->jiggle->Load({}, {}, nullptr);
     m_flexPanel->Load({}, nullptr);
 }
 

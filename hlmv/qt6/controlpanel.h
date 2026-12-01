@@ -12,7 +12,6 @@
 struct ViewportSettings;
 class StudioAnimation;
 class QOpenGLWidget;
-class QDoubleSpinBox;
 class QCheckBox;
 class QComboBox;
 class QGroupBox;
@@ -84,41 +83,6 @@ private:
     mxLineEdit2 *m_cQCString = nullptr;
 };
 
-// Jiggle Bones tab: the loaded model's $jigglebone rules. Edits (including new rules on plain bones) apply to the
-// viewer's copy of the model at once; Save rebuilds the .mdl and moves its new checksum into the .vvd/.vtx/.phy.
-class CJiggleWindow : public mxWindow
-{
-public:
-    CJiggleWindow(mxWindow *panel, ViewportSettings &settings) : mxWindow(panel, 0, 0, 0, 0), m_panel(panel), m_settings(settings) {}
-    void Init();
-    void OnLoadModel(const std::string &path, const std::vector<std::string> &bones);
-
-private:
-    int Selected() const;
-    void Apply(int bone, const std::optional<JiggleParams> &rule); // to the preview and the editor
-    void Applied(const std::string &error);                         // shows a failed Apply, else refreshes
-    void UpdateRows();
-    void ShowRule();
-    void Save();
-
-    struct Field
-    {
-        QDoubleSpinBox *spin;
-        float JiggleParams::*member;
-        bool angle; // shown in degrees, stored in radians
-    };
-    mxWindow *m_panel; // redraws the viewport
-    ViewportSettings &m_settings;
-    JiggleEditor m_editor;
-    std::vector<Field> m_fields;
-    std::vector<std::pair<QGroupBox *, uint32_t>> m_groups;
-    QLineEdit *m_filter = nullptr;
-    QListWidget *m_list = nullptr;
-    QCheckBox *m_enabled = nullptr, *m_highlight = nullptr, *m_lengthFlex = nullptr;
-    QWidget *m_tabs = nullptr;
-    QPushButton *m_revert = nullptr, *m_save = nullptr;
-    QLabel *m_status = nullptr;
-};
 
 class ControlPanel : public mxWindow
 {
@@ -212,7 +176,7 @@ private:
     // Bones, attachments
     CBoneControlWindow *m_pBoneWindow = nullptr;
     CAttachmentsWindow *m_pAttachmentsWindow = nullptr;
-    CJiggleWindow *m_pJiggleWindow = nullptr;
+    QtQcForm *m_jigglePanel = nullptr;
 
     QtQcForm *m_ikRule = nullptr;
 

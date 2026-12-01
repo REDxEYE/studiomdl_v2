@@ -3,6 +3,7 @@
 #undef _UNICODE
 #include "model_session.h"
 #include "flex_panel.h"
+#include "jiggle_panel.h"
 #include "material_panel.h"
 #include "model_panel.h"
 #include "qc_panel.h"
@@ -593,7 +594,8 @@ public:
         auto *box = new wxCheckBox(this, wxID_ANY, Utf8(label));
         box->Bind(wxEVT_CHECKBOX, [changed = std::move(changed)](wxCommandEvent &event) { changed(event.IsChecked()); });
         Place(cell, box);
-        return {[box](bool checked) { box->SetValue(checked); }, Visibility(box)};
+        return {[box](bool checked) { box->SetValue(checked); }, Visibility(box),
+                [box](bool enabled) { box->Enable(enabled); }};
     }
 
     ButtonField AddButton(QcCell cell, const char *label, std::function<void()> clicked) override
@@ -664,19 +666,35 @@ public:
                 }};
     }
 
-    NumberField AddNumber(QcCell cell, std::function<void(float)> changed) override
+    NumberField AddNumber(QcCell cell, std::function<void(float)> changed, const char *label,
+                          float min, float max) override
     {
-        auto *spin = new wxSpinCtrlDouble(this, wxID_ANY, {}, wxDefaultPosition, wxSize(93, -1),
-                                          wxSP_ARROW_KEYS, -100000, 100000, 0, .05);
+        auto *row = Row(cell, label);
+        auto *spin = new wxSpinCtrlDouble(row, wxID_ANY, {}, wxDefaultPosition, wxSize(93, -1),
+                                          wxSP_ARROW_KEYS, min, max, 0, .05);
         spin->SetDigits(3);
-        Place(cell, spin);
+        row->GetSizer()->Add(spin, 1, wxALIGN_CENTER_VERTICAL);
         spin->Bind(wxEVT_SPINCTRLDOUBLE, [changed = std::move(changed)](wxSpinDoubleEvent &event) {
             changed(float(event.GetValue()));
         });
         return {[spin](float value, float step) {
                     spin->SetIncrement(step);
                     spin->SetValue(value);
-                }, Visibility(spin)};
+                }, Visibility(row), [row](bool enabled) { row->Enable(enabled); }};
+    }
+
+    QcFormView &AddPage(QcCell cell, const char *title) override
+    {
+        if (!m_book) {
+            m_book = new wxNotebook(this, wxID_ANY);
+            m_book->SetMinSize(wxSize(640, 320));
+            Place(cell, m_book);
+            m_grid->AddGrowableCol(0, 1);
+            m_grid->AddGrowableCol(cell.column, 4);
+        }
+        auto *page = new WxQcForm(m_book);
+        m_book->AddPage(page, Utf8(title));
+        return *page;
     }
 
     void ExpandColumns()
@@ -690,6 +708,7 @@ public:
     std::optional<IkRulePanel> ik;
     std::optional<SequencePanel> sequence;
     std::optional<MaterialPanel> materials;
+    std::optional<JigglePanel> jiggle;
 
 private:
     static wxString Utf8(std::string_view text)
@@ -724,6 +743,7 @@ private:
     }
 
     wxGridBagSizer *m_grid = new wxGridBagSizer(4, 6);
+    wxNotebook *m_book = nullptr;
 };
 
 class Viewer final : public wxFrame {
@@ -798,6 +818,11 @@ public:
         tabs->AddPage(model, "Model", true);
         m_flexPanel = new WxFlexPanel(tabs, [this] { m_viewport->Refresh(false); });
         tabs->AddPage(m_flexPanel, "Flex");
+        m_jigglePanel = new WxQcForm(tabs);
+        m_jigglePanel->jiggle.emplace(*m_jigglePanel, [this] { m_viewport->Refresh(false); }, [this](std::string_view error) {
+            wxMessageBox(wxString::FromUTF8(error.data(), error.size()), "Save MDL", wxOK | wxICON_ERROR, this);
+        });
+        tabs->AddPage(m_jigglePanel, "Jiggle Bones");
         const auto frame = [this] { return m_sequencePanel->sequence->CurrentFrame(); };
         m_ikRule = new WxQcForm(tabs);
         m_ikRule->ik.emplace(*m_ikRule, frame);
@@ -853,12 +878,15 @@ public:
         const auto fitTabs = [this, tabs] {
             const auto *page = tabs->GetCurrentPage();
             const int height = page == m_flexPanel ? std::clamp(GetClientSize().y / 2, 180, 380)
+                             : page == m_jigglePanel ? std::clamp(GetClientSize().y / 2, 180, 395)
                              : page == m_materialsPanel ? 308 : 180;
             tabs->SetMinSize(wxSize(-1, height));
         };
-        tabs->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this, fitTabs](wxBookCtrlEvent &event) {
-            fitTabs();
-            Layout();
+        tabs->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this, tabs, fitTabs](wxBookCtrlEvent &event) {
+            if (event.GetEventObject() == tabs) {
+                fitTabs();
+                Layout();
+            }
             event.Skip();
         });
         Bind(wxEVT_SIZE, [fitTabs](wxSizeEvent &event) {
@@ -911,6 +939,7 @@ public:
                     materialPanel.ReportBuild(index, error, ignored);
                 };
             m_ikRule->ik->SetBones(model.bones);
+            m_jigglePanel->jiggle->Load(modelPath, std::move(model.bones), m_viewport->Settings());
             m_modelPanel->Load(std::move(model.model), m_viewport->Settings());
             m_renderPanel->Enable();
             m_flexPanel->Load(std::move(model.flex), m_viewport->Settings());
@@ -970,6 +999,7 @@ private:
     WxRenderPanel *m_renderPanel;
     WxQcForm *m_ikRule;
     WxQcForm *m_materialsPanel;
+    WxQcForm *m_jigglePanel;
 };
 
 class App final : public wxApp {

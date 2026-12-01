@@ -131,6 +131,8 @@ playback, **M** model data (`render/mdl_mesh.cpp`), **P** physics (.phy), **S** 
 
 ## Bones, Jiggle Bones, Attachments tabs
 
+Qt and wxWidgets share the Jiggle Bones editor, including live preview and saving model changes.
+
 | Item | Status | Needs | Notes |
 |---|---|---|---|
 | Bone list, Highlight, Names | Done | | Names draw only while bones are shown or highlighted, as upstream |

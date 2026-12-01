@@ -19,9 +19,9 @@ public:
         std::function<void(int)> select;
     };
     struct SliderField { std::function<void(float)> set; std::function<void(bool)> show; };
-    struct CheckField { std::function<void(bool)> set, show; };
+    struct CheckField { std::function<void(bool)> set, show, enable; };
     struct ButtonField { Text label; std::function<void(bool)> enable; };
-    struct NumberField { std::function<void(float, float)> set; std::function<void(bool)> show; };
+    struct NumberField { std::function<void(float, float)> set; std::function<void(bool)> show, enable; };
     struct ListField {
         std::function<void(const std::vector<std::string> &)> set;
         std::function<void(int)> select;
@@ -36,7 +36,9 @@ public:
     virtual SliderField AddSlider(QcCell cell, const char *label, int steps, std::function<void(float)> changed) = 0;
     virtual Text AddLabel(QcCell cell) = 0;
     virtual ListField AddList(QcCell cell, std::function<void(int)> changed) = 0;
-    virtual NumberField AddNumber(QcCell cell, std::function<void(float)> changed) = 0;
+    virtual NumberField AddNumber(QcCell cell, std::function<void(float)> changed, const char *label = "",
+                                  float min = -100000, float max = 100000) = 0;
+    virtual QcFormView &AddPage(QcCell cell, const char *title) = 0;
 };
 
 using QcFrame = std::function<int()>;
