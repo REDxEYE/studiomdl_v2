@@ -5,7 +5,6 @@
 #include "anim_helpers.hpp"
 
 #include <algorithm>
-#include <cstring>
 
 using namespace coretest;
 using namespace animtest;
@@ -72,25 +71,6 @@ SMDL_TEST(jiggle_call_checks) {
     Require(model.jiggleBoneCount() == 1, "one jiggle bone");
 }
 
-namespace {
-    // Bone names of a compiled MDL (studiohdr_t numbones/boneindex at 156/160, mstudiobone_t is 216 bytes with the
-    // name offset first)
-    std::vector<std::string> MdlBoneNames(const std::vector<std::byte> &mdl) {
-        auto read = [&](size_t offset) {
-            int32_t value;
-            std::memcpy(&value, mdl.data() + offset, sizeof(value));
-            return value;
-        };
-        std::vector<std::string> names;
-        const int32_t count = read(156), index = read(160);
-        for (int32_t i = 0; i < count; ++i) {
-            const size_t bone = static_cast<size_t>(index) + 216u * static_cast<size_t>(i);
-            names.emplace_back(reinterpret_cast<const char *>(mdl.data() + bone + read(bone)));
-        }
-        return names;
-    }
-}
-
 // Bones without vertices that other parts name are kept: jiggle bones, procedural bones and their control, explicit
 // hitboxes and bone controllers. A bone nothing names still goes.
 SMDL_TEST(referenced_bones_without_vertices_are_kept) {
@@ -108,9 +88,16 @@ SMDL_TEST(referenced_bones_without_vertices_are_kept) {
     smdl::Animation idle = AddAnimationFromSmd(model, "@idle", "src/chain_ref.smd", 30.0f);
     model.createSequence("idle").addAnimation(idle);
 
-    const Outputs outputs = ResultFiles(model.compile());
-    const std::vector<std::string> names = MdlBoneNames(outputs.at("models/api/kept_bones.mdl"));
-    for (const char *name: {"loose_jiggle", "loose_control", "loose_helper", "loose_hitbox", "loose_controller"})
-        Require(std::ranges::find(names, name) != names.end(), std::string(name) + " is kept");
-    Require(std::ranges::find(names, "loose_unused") == names.end(), "an unreferenced bone is still removed");
+    const char *referenced[] = {"loose_jiggle", "loose_control", "loose_helper", "loose_hitbox", "loose_controller"};
+    for (const bool collapse: {false, true}) {
+        if (collapse) {
+            for (const char *name: referenced)
+                model.setAlwaysCollapse(model.findBone(name), true);
+        }
+        const Outputs outputs = ResultFiles(model.compile());
+        const std::vector<std::string> names = MdlBoneNames(outputs.at("models/api/kept_bones.mdl"));
+        for (const char *name: referenced)
+            Require(std::ranges::find(names, name) != names.end(), std::string(name) + " is kept");
+        Require(std::ranges::find(names, "loose_unused") == names.end(), "an unreferenced bone is still removed");
+    }
 }

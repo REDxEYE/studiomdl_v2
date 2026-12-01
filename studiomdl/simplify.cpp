@@ -3442,9 +3442,6 @@ bool BoneHasAnimation(StudioMdlState &ctx, const char* pName) {
     Vector pos;
     RadianEuler rot;
 
-    if (!ctx.anim.animations.size())
-        return false;
-
     const int globalIndex = findGlobalBone(ctx, pName);
 
     // don't check root bones for animation
@@ -3484,14 +3481,6 @@ bool BoneHasAnimation(StudioMdlState &ctx, const char* pName) {
     return false;
 }
 
-bool BoneIsBonemerge(StudioMdlState &ctx, char const* pname) {
-    for (int k = 0; k < ctx.bones.bone_merge.size(); k++) {
-        if (vstd::iequals(ctx.bones.bone_merge[k].bonename, pname)) {
-            return true;
-        }
-    }
-    return false;
-}
 
 bool BoneHasAttachments(StudioMdlState &ctx, char const* pname) {
     for (int k = 0; k < ctx.bones.attachments.size(); k++) {
@@ -3555,16 +3544,15 @@ bool BoneIsIK(StudioMdlState &ctx, char const* pname) {
 }
 
 bool BoneShouldCollapse(StudioMdlState &ctx, char const* pname) {
-    int k;
+    if (BoneIsProcedural(ctx, pname) || BoneIsIK(ctx, pname) || BoneHasAttachments(ctx, pname))
+        return false;
 
-    for (k = 0; k < std::ssize(ctx.bones.collapse); k++) {
-        if (vstd::iequals(ctx.bones.collapse[k], pname)) {
+    for (const auto &bone: ctx.bones.collapse) {
+        if (vstd::iequals(bone, pname))
             return true;
-        }
     }
 
-    return (!BoneHasAnimation(ctx, pname) && !BoneIsProcedural(ctx, pname) && !BoneIsIK(ctx, pname) && !BoneHasAttachments(ctx, pname) &&
-            !BoneIsBonemerge(ctx, pname));
+    return !BoneHasAnimation(ctx, pname);
 }
 
 //-----------------------------------------------------------------------------
@@ -3629,9 +3617,11 @@ void CollapseBones(StudioMdlState &ctx) {
             V_strcat_safe(szBoneReport, "] is unused.");
         }
 
-        // if it's being used by something other than a vertex, collapse it.
-        if (HasFlag(ctx.bones.bonetable[k].flags, BoneFlags::UsedByVertexMask) || !BoneShouldCollapse(ctx, 
-                ctx.bones.bonetable[k].name)) {
+        // References win over forced collapse, but vertex weights alone do not.
+        constexpr BoneFlags keep = BoneFlags::UsedByBoneMerge | BoneFlags::UsedByAttachment |
+                                   BoneFlags::UsedByHitbox | BoneFlags::AlwaysSetup;
+        if (HasFlag(sBoneFlags, keep) || std::ssize(ctx.bones.bonetable) == 1 ||
+            !BoneShouldCollapse(ctx, ctx.bones.bonetable[k].name)) {
             if (ctx.options.collapse_bones_message) {
                 Msg("[{:08x}] [keeping]    {} \n", std::to_underlying(sBoneFlags), szBoneReport);
             }

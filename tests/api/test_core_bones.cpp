@@ -1,7 +1,8 @@
 // Core part tests: bone options and bone processing options. Each builder model is compared byte for byte with the QC
 // compile of the fixture that lists the same commands in the order the builder applies them (api/src/apply_skeleton.cpp).
-// All of them use the 12 bone biped (src/biped.smd, every bone weighted) without sequences of its own.
+// Fixtures use either the 12-bone biped or the smaller skeleton with weighted and unweighted bones.
 #include "core_helpers.hpp"
+#include "anim_helpers.hpp"
 
 #include <numbers>
 
@@ -96,13 +97,31 @@ SMDL_TEST(core_bones_define_quaternion_matches_euler) {
     RequireSameOutputs(ResultFiles(euler.compile()), ResultFiles(quaternion.compile()));
 }
 
-// $collapsebones and $alwayscollapse: for this model they change nothing (see the fixture), the output is the QC's
+// SFM collapses static weighted bones and explicitly named animated bones, but keeps bone-merge bones.
 SMDL_TEST(core_bones_collapse) {
     Biped b = BuildBiped("api/core_bones_collapse", kExtraBones);
     smdl::Model &model = b.model;
     model.setCollapseBones(true);
-    model.setAlwaysCollapse(model.findBone("side"), true);
-    RequireSameAsQc(model, "core_bones_collapse.qc");
+    model.setAlwaysCollapse(model.findBone("extra_a"), true);
+    const smdl::BoneId side = model.findBone("side");
+    model.setAlwaysCollapse(side, true);
+    model.setBoneMerge(side, true);
+    model.createSequence("idle").addAnimation(animtest::AddAnimationFromSmd(
+        model, "@idle", "src/core_bones_collapse_anim.smd", 30.0f));
+
+    const auto qc = FixturePath("core_bones_collapse.qc");
+    model.setQcPath(QcPathEntry(qc));
+    const Outputs outputs = ResultFiles(model.compile());
+    RequireSameOutputs(CompileQcReference(qc), outputs);
+    Require(MdlBoneNames(outputs.at("models/api/core_bones_collapse.mdl")) ==
+            std::vector<std::string>{"root", "side"}, "only the root and the bone-merge bone survive");
+
+    model.setBoneMerge(side, false);
+    model.setAlwaysCollapse(model.findBone("root"), true);
+    model.setAlwaysCollapse(model.findBone("mid"), true);
+    const Outputs allNamed = ResultFiles(model.compile());
+    Require(MdlBoneNames(allNamed.at("models/api/core_bones_collapse.mdl")) ==
+            std::vector<std::string>{"extra_a"}, "the last bone must remain as a weight target");
 }
 
 // $collapsebonesaggressive removes the root that has no vertex of its own

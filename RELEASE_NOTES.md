@@ -36,6 +36,8 @@ A cross-platform (Linux, Windows, macOS x86_64/arm64) 64-bit port of Valve's Sou
   bones and explicit `$hbox` bones. SFM's compiler dropped them (an unweighted helper silently lost its rule, an
   explicit hitbox on one was a "cannot find bone" error); a bone nothing refers to is still removed. `$alwayssetup`
   bones are kept too.
+- **`$collapsebones` and `$alwayscollapse`** follow SFM's collapse rules: weights alone do not protect a bone, but
+  `$bonemerge` does. Unweighted bones referenced by other model parts remain protected.
 - Builder API: a DMX combination control without raw controls is accepted for "advanced flex" rules (a controller
   that only feeds expressions, as the DMX loader allows); without rules the compile reports it.
 - Builder API: shapes of a combination operator (DMX delta states) follow the geometry's vertices like the DMX loader
