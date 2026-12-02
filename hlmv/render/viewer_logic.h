@@ -177,7 +177,6 @@ public:
     JiggleState State(int bone) const { return m_states[bone]; }
     const std::optional<JiggleParams> &Rule(int bone) const { return m_current[bone]; }
     bool Edited(int bone) const { return m_current[bone] != m_saved[bone]; }
-    int EditedCount() const;
     int FirstRule() const; // first bone with a rule on disk, else 0; -1 without bones
     std::string RowText(int bone) const;
     bool RowMatches(int bone, std::string_view filter) const;
@@ -188,7 +187,7 @@ public:
     std::string Disable(int bone, StudioAnimation *animation);
     std::string Revert(int bone, StudioAnimation *animation) { return Apply(bone, m_saved[bone], animation); }
     // Rebuilds the .mdl with every edited rule; returns notes on files written. Throws std::runtime_error.
-    std::vector<std::string> Save();
+    std::vector<std::string> Save(std::span<const int> bakeBones);
 
 private:
     std::string m_path;

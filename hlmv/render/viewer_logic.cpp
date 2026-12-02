@@ -504,14 +504,6 @@ std::string JiggleEditor::Load(std::string path, std::vector<std::string> bones)
     return error;
 }
 
-int JiggleEditor::EditedCount() const
-{
-    int edited = 0;
-    for (int i = 0; i < Count(); ++i)
-        edited += Edited(i);
-    return edited;
-}
-
 int JiggleEditor::FirstRule() const
 {
     if (m_saved.empty())
@@ -557,15 +549,15 @@ std::string JiggleEditor::Disable(int bone, StudioAnimation *animation)
     return Apply(bone, std::nullopt, animation);
 }
 
-std::vector<std::string> JiggleEditor::Save()
+std::vector<std::string> JiggleEditor::Save(std::span<const int> bakeBones)
 {
     JiggleEdits edits;
     for (int i = 0; i < Count(); ++i)
         if (Edited(i))
             edits[i] = m_current[i];
-    if (edits.empty())
+    if (edits.empty() && bakeBones.empty())
         return {};
-    auto notes = SaveMdlJiggles(m_path, edits);
+    auto notes = SaveMdlJiggles(m_path, edits, bakeBones);
     m_saved = m_current;
     return notes;
 }

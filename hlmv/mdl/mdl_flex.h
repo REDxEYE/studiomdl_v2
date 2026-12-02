@@ -19,6 +19,19 @@ struct FlexController
     float min = 0, max = 1;
 };
 
+struct FlexRange
+{
+    float min = 0, max = 1;
+    bool operator==(const FlexRange &) const = default;
+};
+
+struct FlexRangeEdit
+{
+    int index = -1;
+    FlexRange range;
+    bool operator==(const FlexRangeEdit &) const = default;
+};
+
 struct FlexOp
 {
     StudioOpcode op;     // StudioOpcode
@@ -56,8 +69,11 @@ struct MdlFlexData
     std::vector<MeshFlex> flexes;
 };
 
+FlexRange ControllerRange(const MdlFlexData &flex, int index, std::span<const FlexRangeEdit> edits);
+
 // Controller values in controller units (min..max) -> one weight per flex descriptor.
-std::vector<float> RunFlexRules(const MdlFlexData &flex, std::span<const float> controllers);
+std::vector<float> RunFlexRules(const MdlFlexData &flex, std::span<const float> controllers,
+                                std::span<const FlexRangeEdit> edits = {});
 
 // Ramp the stereo pair to target weights and drop negligible morphs as studiorender does.
 std::array<float, 2> FlexTargetWeights(const MeshFlex &mesh, std::span<const float> weights);

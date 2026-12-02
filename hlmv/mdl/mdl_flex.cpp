@@ -24,7 +24,17 @@ float RampFlexWeight(const MeshFlex &flex, float w)
 }
 } // namespace
 
-std::vector<float> RunFlexRules(const MdlFlexData &flex, std::span<const float> src)
+FlexRange ControllerRange(const MdlFlexData &flex, int index, std::span<const FlexRangeEdit> edits)
+{
+    for (const auto &edit : edits)
+        if (edit.index == index)
+            return edit.range;
+    const auto &controller = flex.controllers[index];
+    return {controller.min, controller.max};
+}
+
+std::vector<float> RunFlexRules(const MdlFlexData &flex, std::span<const float> src,
+                                std::span<const FlexRangeEdit> edits)
 {
     // Rule shapes and operand indices are validated at load; runtime indices taken from the stack are checked here.
     std::vector<float> dest(flex.descs.size(), 0.f);
@@ -32,8 +42,12 @@ std::vector<float> RunFlexRules(const MdlFlexData &flex, std::span<const float> 
         const int i = int(stackValue);
         return i >= 0 && size_t(i) < flex.controllers.size() ? &flex.controllers[i] : nullptr;
     };
-    const auto normalized = [&](const FlexController *c) {
-        return c ? RemapValClamped(src[c - flex.controllers.data()], c->min, c->max, 0, 1) : 0.f;
+    const auto normalized = [&](const FlexController *c, float min = 0.f, float max = 1.f) {
+        if (!c)
+            return 0.f;
+        const int index = int(c - flex.controllers.data());
+        const auto range = ControllerRange(flex, index, edits);
+        return RemapValClamped(src[index], range.min, range.max, min, max);
     };
     for (const auto &rule : flex.rules)
     {
@@ -98,11 +112,7 @@ std::vector<float> RunFlexRules(const MdlFlexData &flex, std::span<const float> 
             {
                 const float closeLidV = normalized(&flex.controllers[op.index]);
                 const float closeLid = normalized(controller(stack[k - 1]));
-                const auto *eyeUpDownController = controller(stack[k - 3]);
-                const float eyeUpDown = eyeUpDownController
-                    ? RemapValClamped(src[eyeUpDownController - flex.controllers.data()], eyeUpDownController->min,
-                                      eyeUpDownController->max, -1, 1)
-                    : 0.f;
+                const float eyeUpDown = normalized(controller(stack[k - 3]), -1, 1);
                 if (StudioOpcode(op.op) == StudioOpcode::DmeLowerEyelid)
                     stack[k - 3] = eyeUpDown > 0 ? (1 - eyeUpDown) * (1 - closeLidV) * closeLid : (1 - closeLidV) * closeLid;
                 else

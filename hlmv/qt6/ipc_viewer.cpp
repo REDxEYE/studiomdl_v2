@@ -208,7 +208,7 @@ QJsonObject IpcViewer::Load(const QString &path)
         sequences.append(ToQt(name));
     for (const auto &controller : m_controllers)
         controllers.append(ToQt(controller.name));
-    const int eyeballs = int(mesh.eyeballs.size());
+    const int eyeballs = int(mesh.eyes.eyeballs.size());
 
     m_viewport = CreateSfmVcsViewport(m_shaderDirectory, path, std::move(mesh), false, m_settings);
     m_viewport->resize(m_size);

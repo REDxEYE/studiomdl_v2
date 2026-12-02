@@ -4,6 +4,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <optional>
 #include <vector>
 
 #include "mdl_flex.h"
@@ -48,7 +49,24 @@ struct MdlEyeball
     int bone;
     Vector org{0, 0, 0}, up{0, 0, 0}, forward{0, 0, 0};
     float zoffset, radius, irisScale;
+    std::string name;
+    bool operator==(const MdlEyeball &) const = default;
 };
+
+inline constexpr const char *EyeLookControllerNames[]{"eyes_rightleft", "eyes_updown"};
+
+struct MdlEyeSettings
+{
+    std::vector<MdlEyeball> eyeballs;
+    std::optional<float> maxDeflection; // header2's raw cosine; zero means the engine default
+    std::array<FlexRangeEdit, 2> look{};
+    bool operator==(const MdlEyeSettings &) const = default;
+};
+
+bool ValidEyeball(const MdlEyeball &eye);
+std::optional<matrix3x4_t> EyeballRotationFrame(const MdlEyeball &eye);
+bool RotateEyeball(MdlEyeball &eye, int localAxis, float degrees);
+void SaveMdlEyes(std::string_view path, const MdlEyeSettings &original, const MdlEyeSettings &edited);
 
 // mstudiomouth_t: the bone and direction studiorender lights Teeth materials with, and the flex driving them.
 struct MdlMouth
@@ -105,9 +123,8 @@ struct MdlMesh
     std::vector<int> boneParents;
     std::vector<MdlAttachment> attachments;
     std::vector<MdlHitboxSet> hitboxSets;
-    std::vector<MdlEyeball> eyeballs;
+    MdlEyeSettings eyes;
     std::vector<MdlMouth> mouths;
-    float maxEyeDeflection = 0.866f; // studiohdr2_t::MaxEyeDeflection (cos 30 when unset)
 
     int Texture(const MeshBatch &batch, const int32_t family) const
     {

@@ -64,11 +64,19 @@ if (TARGET studiomdl_shared)
 endif ()
 
 if (TARGET hlmv_render)
-    foreach (test IN ITEMS render_math material_proxies vmt_patch mdl_jiggle)
+    foreach (test IN ITEMS render_math material_proxies vmt_patch mdl_jiggle mdl_eyes)
         add_executable(hlmv_${test}_test hlmv/${test}_test.cpp)
         target_link_libraries(hlmv_${test}_test PRIVATE hlmv_render)
         add_test(NAME hlmv_${test} COMMAND hlmv_${test}_test)
     endforeach ()
+    if (TARGET studiomdl_v2)
+        add_test(NAME hlmv_jiggle_axis
+                COMMAND ${CMAKE_COMMAND}
+                -DCOMPILER=$<TARGET_FILE:studiomdl_v2> -DTEST=$<TARGET_FILE:hlmv_mdl_jiggle_test>
+                -DQC=${CMAKE_CURRENT_SOURCE_DIR}/api/fixtures/jiggle.qc
+                -DGAME=${CMAKE_CURRENT_BINARY_DIR}/hlmv_jiggle_game
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/hlmv/jiggle_axis.cmake)
+    endif ()
 endif ()
 
 if (STUDIOMDL_SANITIZE)

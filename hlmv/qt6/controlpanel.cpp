@@ -218,7 +218,7 @@ private:
     std::optional<ModelPanel> m_panel;
 };
 
-ControlPanel::ControlPanel(mxWindow* parent, ViewportSettings &settings)
+ControlPanel::ControlPanel(mxWindow* parent, ViewportSettings &settings, std::function<bool(std::string_view)> reload)
     : mxWindow(parent, 0, 0, 0, 0, "Control Panel", mxWindow::Normal),
       m_settings(settings) {
     auto *layout = new QVBoxLayout(this);
@@ -245,7 +245,7 @@ ControlPanel::ControlPanel(mxWindow* parent, ViewportSettings &settings)
     SetupPhysicsWindow(tab);
     SetupSoftbodyWindow(tab);
     SetupBoneControlWindow(tab);
-    SetupJiggleWindow(tab);
+    SetupJiggleWindow(tab, std::move(reload));
     SetupAttachmentsWindow(tab);
     SetupIKRuleWindow(tab);
     SetupEventWindow(tab);
@@ -710,9 +710,10 @@ public:
                 [choice](int selected) { choice->setCurrentIndex(selected); }};
     }
 
-    CheckField AddCheck(QcCell cell, const char *label, std::function<void(bool)> changed) override
+    CheckField AddCheck(QcCell cell, const char *label, std::function<void(bool)> changed, uint32_t rgb = 0) override
     {
         auto *box = new QCheckBox(QString::fromUtf8(label), this);
+        Tint(box, rgb);
         connect(box, &QCheckBox::clicked, box, std::move(changed));
         m_grid->addWidget(box, cell.row, cell.column, 1, cell.span);
         return {[box](bool checked) { box->setChecked(checked); },
@@ -746,9 +747,10 @@ public:
                 }, [row](bool shown) { row->setVisible(shown); }};
     }
 
-    Text AddLabel(QcCell cell) override
+    Text AddLabel(QcCell cell, uint32_t rgb = 0) override
     {
         auto *label = new QLabel(this);
+        Tint(label, rgb);
         label->setTextFormat(Qt::PlainText);
         label->setTextInteractionFlags(Qt::TextSelectableByMouse);
         m_grid->addWidget(label, cell.row, cell.column, 1, cell.span);
@@ -788,9 +790,32 @@ public:
     }
 
     NumberField AddNumber(QcCell cell, std::function<void(float)> changed, const char *label,
-                          float min, float max) override
+                          float min, float max, uint32_t rgb = 0) override
     {
-        auto *row = Row(cell, label);
+        return MakeNumber(Row(cell, label, rgb), std::move(changed), min, max);
+    }
+
+    VectorField AddVector(QcCell cell, const char *label, QcVectorSize size, VectorChanged changed) override
+    {
+        auto *row = new QFrame(this);
+        row->setFrameShape(QFrame::StyledPanel);
+        auto *layout = new QHBoxLayout(row);
+        layout->setContentsMargins(5, 2, 5, 2);
+        layout->setSpacing(5);
+        layout->addWidget(new QLabel(QString::fromUtf8(label), row));
+        m_grid->addWidget(row, cell.row, cell.column, cell.height, cell.span, Qt::AlignLeft);
+        VectorField field{size, {}, [row](bool shown) { row->setVisible(shown); }};
+        for (int i = 0; i < int(size); ++i) {
+            auto *part = MakeRow(row, QcAxisLabels[i], QcAxisColors[i]);
+            part->layout()->setSpacing(2);
+            layout->addWidget(part);
+            field.components[i] = MakeNumber(part, [changed, i](float value) { changed(i, value); }, -100000, 100000);
+        }
+        return field;
+    }
+
+    static NumberField MakeNumber(QWidget *row, std::function<void(float)> changed, float min, float max)
+    {
         auto *spin = new QDoubleSpinBox(row);
         spin->setRange(min, max);
         spin->setDecimals(3);
@@ -823,14 +848,32 @@ public:
     std::optional<EyesPanel> eyes;
 
 private:
-    QWidget *Row(QcCell cell, const char *label)
+    static void Tint(QWidget *widget, uint32_t rgb)
     {
-        auto *row = new QWidget(this);
+        if (rgb) {
+            auto palette = widget->palette();
+            palette.setColor(QPalette::WindowText, QColor::fromRgb(rgb));
+            widget->setPalette(palette);
+        }
+    }
+
+    QWidget *Row(QcCell cell, const char *label, uint32_t rgb = 0)
+    {
+        auto *row = MakeRow(this, label, rgb);
+        m_grid->addWidget(row, cell.row, cell.column, 1, cell.span);
+        return row;
+    }
+
+    static QWidget *MakeRow(QWidget *parent, const char *label, uint32_t rgb)
+    {
+        auto *row = new QWidget(parent);
         auto *layout = new QHBoxLayout(row);
         layout->setContentsMargins(0, 0, 0, 0);
-        if (*label)
-            layout->addWidget(new QLabel(QString::fromUtf8(label), row));
-        m_grid->addWidget(row, cell.row, cell.column, 1, cell.span);
+        if (*label) {
+            auto *text = new QLabel(QString::fromUtf8(label), row);
+            Tint(text, rgb);
+            layout->addWidget(text);
+        }
         return row;
     }
 
@@ -842,6 +885,11 @@ void ControlPanel::SetupEyesWindow(mxTab *tabs) {
     m_eyesPanel = new QtQcForm(this);
     m_eyesPanel->eyes.emplace(*m_eyesPanel, [this] { redraw(); });
     AddScrollableTab(tabs, m_eyesPanel, "Eyes");
+    const int index = tabs->count() - 1;
+    connect(tabs, &QTabWidget::currentChanged, this, [this, index](int selected) {
+        if (selected != index)
+            m_eyesPanel->eyes->EndRotation();
+    });
 }
 
 void ControlPanel::SetupSequenceWindow(mxTab *tabs) {
@@ -886,11 +934,11 @@ void ControlPanel::SetupBoneControlWindow(mxTab* pTab) {
     m_pBoneWindow->Init();
 }
 
-void ControlPanel::SetupJiggleWindow(mxTab* pTab) {
+void ControlPanel::SetupJiggleWindow(mxTab* pTab, std::function<bool(std::string_view)> reload) {
     m_jigglePanel = new QtQcForm(this);
     m_jigglePanel->jiggle.emplace(*m_jigglePanel, [this] { redraw(); }, [this](std::string_view error) {
         QMessageBox::critical(this, QStringLiteral("Save MDL"), ToQt(error));
-    });
+    }, std::move(reload));
     AddScrollableTab(pTab, m_jigglePanel, "Jiggle Bones");
 }
 
@@ -1067,7 +1115,7 @@ void ControlPanel::OnLoadModel(const MdlMesh &mesh, const QString &path) {
     m_jigglePanel->jiggle->Load(FromQt(path), info.bones, &m_settings);
 
     auto flex = FlexPanelData(mesh);
-    m_eyesPanel->eyes->Load(flex, &m_settings);
+    m_eyesPanel->eyes->Load(flex, EyePanelData(mesh), FromQt(path), &m_settings);
     m_flexPanel->Load(std::move(flex), &m_settings);
 }
 
@@ -1110,7 +1158,7 @@ void ControlPanel::OnUnloadModel() {
     m_materialsPanel->materials->Unload();
     m_jigglePanel->jiggle->Load({}, {}, nullptr);
     m_flexPanel->Load({}, nullptr);
-    m_eyesPanel->eyes->Load({}, nullptr);
+    m_eyesPanel->eyes->Load({}, {}, {}, nullptr);
 }
 
 int ControlPanel::handleEvent(mxEvent* event) {

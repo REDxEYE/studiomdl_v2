@@ -87,7 +87,7 @@ private:
 class ControlPanel : public mxWindow
 {
 public:
-    ControlPanel(mxWindow *parent, ViewportSettings &settings);
+    ControlPanel(mxWindow *parent, ViewportSettings &settings, std::function<bool(std::string_view)> reload);
     int handleEvent(mxEvent *event) override;
 
     void setViewport(QOpenGLWidget *viewport) { m_viewport = viewport; }
@@ -111,7 +111,7 @@ private:
     void SetupPhysicsWindow(mxTab *pTab);
     void SetupSoftbodyWindow(mxTab *pTab);
     void SetupBoneControlWindow(mxTab *pTab);
-    void SetupJiggleWindow(mxTab *pTab);
+    void SetupJiggleWindow(mxTab *pTab, std::function<bool(std::string_view)> reload);
     void SetupAttachmentsWindow(mxTab *pTab);
     void SetupIKRuleWindow(mxTab *pTab);
     void SetupEventWindow(mxTab *pTab);

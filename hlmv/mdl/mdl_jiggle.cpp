@@ -16,6 +16,8 @@
 
 static_assert(sizeof(JiggleParams) == sizeof(mstudiojigglebone_t));
 
+void ReorientMdlJiggle(std::string &mdl, int selected);
+
 namespace
 {
 namespace fs = std::filesystem;
@@ -174,7 +176,8 @@ std::string RebuildMdlJiggles(std::string mdl, const JiggleEdits &edits)
     return mdl;
 }
 
-std::vector<std::string> SaveMdlJiggles(const std::string_view mdlPath, const JiggleEdits &edits)
+std::vector<std::string> SaveMdlJiggles(const std::string_view mdlPath, const JiggleEdits &edits,
+                                       std::span<const int> bakeBones)
 {
     struct Output
     {
@@ -183,6 +186,8 @@ std::vector<std::string> SaveMdlJiggles(const std::string_view mdlPath, const Ji
     const auto original = ReadFile(std::string(mdlPath));
     const auto oldChecksum = Header(original)->checksum;
     std::vector<Output> outputs{{std::string(mdlPath), RebuildMdlJiggles(original, edits), original}};
+    for (const int bone : bakeBones)
+        ReorientMdlJiggle(outputs.front().bytes, bone);
     const auto newChecksum = reinterpret_cast<const studiohdr_t *>(outputs.front().bytes.data())->checksum;
 
     // Companion files beside the model, matched case-insensitively like the SDK filesystem.
@@ -228,6 +233,8 @@ std::vector<std::string> SaveMdlJiggles(const std::string_view mdlPath, const Ji
             notes.push_back("skipped stale " + *match);
             continue;
         }
+        if (!bakeBones.empty() && std::string_view(companion.suffix) == ".phy")
+            Fail("Cannot bake jiggle axis: matching .phy collision data requires recompiling the model");
         auto original = bytes;
         std::memcpy(bytes.data() + companion.offset, &newChecksum, 4);
         outputs.push_back({path, std::move(bytes), std::move(original)});

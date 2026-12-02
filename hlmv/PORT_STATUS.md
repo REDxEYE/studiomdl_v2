@@ -126,6 +126,14 @@ playback, **M** model data (`mdl/mdl_mesh.cpp`), **P** physics (.phy), **S** sou
 Qt and wxWidgets show horizontal look, vertical look and convergence in a separate tab. **Reset eyes**
 restores all three to neutral without changing facial flexes. Convergence requires eyeballs and an `eyes` attachment.
 
+Select an eyeball to edit its parent bone, bone-local origin and orientation, radius, yaw offset, and iris scale.
+Vector fields mark local X/Y/Z in red/green/blue. **Edit eye rotation** opens a viewport gizmo at the eye;
+drag a ring to rotate Up and Forward together. The selected eye previews its stored orientation while editing.
+The model-wide maximum deflection is editable when stored in the MDL. **Preview stored forward** uses the
+edited rest direction instead of the look sliders. Set **Min** and **Max** next to each look slider to edit
+its angular range. **Save MDL** writes the eye settings and ranges without changing companion files.
+Slider positions and preview mode are not saved.
+
 ## Physics, Cloth tabs
 
 | Item | Status | Needs | Notes |
@@ -136,6 +144,10 @@ restores all three to neutral without changing facial flexes. Convergence requir
 ## Bones, Jiggle Bones, Attachments tabs
 
 Qt and wxWidgets share the Jiggle Bones editor, including live preview and saving model changes.
+**Preview +Y forward** previews the corrected axes on the selected bone when highlighted.
+**Save MDL** commits all pending jiggle-rule and axis edits, then refreshes the loaded model after an axis bake.
+Yaw/left, pitch/up, and along/forward controls use the colors of the solver’s X, Y, and Z axes.
+Unsupported animation, physics, and dependent bone layouts are rejected before writing any files.
 
 | Item | Status | Needs | Notes |
 |---|---|---|---|

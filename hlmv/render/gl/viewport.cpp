@@ -426,12 +426,35 @@ struct ModelRenderer::Impl
         return true;
     }
 
-    int gizmoBone() const
+    struct RotationTarget {
+        int index;
+        bool eye;
+        bool operator==(const RotationTarget &) const = default;
+    };
+
+    std::optional<RotationTarget> gizmoTarget() const
     {
-        if (!m_ready || !m_settings || !m_settings->showBoneGizmo || !m_settings->animation || m_mesh.weights.empty())
-            return -1;
+        if (!m_ready || !m_settings)
+            return std::nullopt;
+        const int eye = m_settings->gizmoEye;
+        if (m_settings->eyeEdits && size_t(eye) < m_settings->eyeEdits->eyeballs.size() &&
+            size_t(m_settings->eyeEdits->eyeballs[eye].bone) < m_pose.size())
+            return RotationTarget{eye, true};
         const int bone = m_settings->gizmoBone;
-        return size_t(bone) < m_pose.size() ? bone : -1;
+        if (m_settings->showBoneGizmo && m_settings->animation && !m_mesh.weights.empty() && size_t(bone) < m_pose.size())
+            return RotationTarget{bone, false};
+        return std::nullopt;
+    }
+
+    std::optional<matrix3x4_t> gizmoFrame(RotationTarget target) const
+    {
+        if (!target.eye)
+            return m_pose[target.index];
+        const auto &eye = m_settings->eyeEdits->eyeballs[target.index];
+        const auto local = EyeballRotationFrame(eye);
+        if (!local)
+            return std::nullopt;
+        return ConcatTransforms(m_pose[eye.bone], *local);
     }
 
     Vector4D clipPoint(const Vector &point) const
@@ -457,9 +480,8 @@ struct ModelRenderer::Impl
     }
 
     template<class Segment>
-    void gizmoSegments(int bone, Segment segment) const
+    void gizmoSegments(const matrix3x4_t &pose, Segment segment) const
     {
-        const auto &pose = m_pose[bone];
         const auto center = pose.GetOrigin();
         const auto clip = clipPoint(center);
         if (clip.w <= 0 || clip.z < 0 || clip.z > clip.w || m_width <= 0 || m_height <= 0)
@@ -481,15 +503,16 @@ struct ModelRenderer::Impl
         }
     }
 
-    bool beginBoneRotation(float x, float y)
+    bool beginRotation(float x, float y)
     {
-        endBoneRotation();
-        const int bone = gizmoBone();
-        if (bone < 0)
+        endRotation();
+        const auto target = gizmoTarget();
+        const auto pose = target ? gizmoFrame(*target) : std::nullopt;
+        if (!pose)
             return false;
         const Vector2D cursor(x * m_width, y * m_height);
         float bestDistance = 7.f, bestDepth = std::numeric_limits<float>::infinity();
-        gizmoSegments(bone, [&](int axis, const Vector &from, const Vector &to) {
+        gizmoSegments(*pose, [&](int axis, const Vector &from, const Vector &to) {
             const auto a = clipPoint(from), b = clipPoint(to);
             if (a.w <= 0 || b.w <= 0)
                 return;
@@ -509,29 +532,36 @@ struct ModelRenderer::Impl
             {
                 bestDistance = distance;
                 bestDepth = depth;
-                m_boneDrag = BoneDrag{bone, axis, tangent / std::sqrt(lengthSquared)};
+                m_rotationDrag = RotationDrag{*target, axis, tangent / std::sqrt(lengthSquared)};
             }
         });
-        return m_boneDrag.has_value();
+        return m_rotationDrag.has_value();
     }
 
-    bool dragBoneRotation(float dx, float dy)
+    bool dragRotation(float dx, float dy)
     {
-        if (!m_boneDrag)
+        if (!m_rotationDrag)
             return false;
-        const auto &drag = *m_boneDrag;
-        if (drag.bone == gizmoBone())
+        const auto &drag = *m_rotationDrag;
+        if (drag.target == gizmoTarget())
         {
             // shortcut: drag along the tangent captured at press; use arc tracking if freehand circling is needed.
             const float pixels = Vector2D(dx * m_width, dy * m_height).Dot(drag.tangent);
             if (pixels != 0)
             {
+                const float degrees = RAD2DEG(pixels / ringPixels);
+                if (drag.target.eye) {
+                    auto &eye = m_settings->eyeEdits->eyeballs[drag.target.index];
+                    if (RotateEyeball(eye, drag.axis, degrees) && m_settings->reportEyeRotation)
+                        m_settings->reportEyeRotation();
+                    return true;
+                }
                 Vector axis(0, 0, 0);
                 axis[drag.axis] = 1;
                 Quaternion rotation;
-                AxisAngleQuaternion(axis, RAD2DEG(pixels / ringPixels), rotation);
+                AxisAngleQuaternion(axis, degrees, rotation);
                 auto &offset = m_settings->animation->previewBoneRotations
-                    .try_emplace(drag.bone, 0.f, 0.f, 0.f, 1.f).first->second;
+                    .try_emplace(drag.target.index, 0.f, 0.f, 0.f, 1.f).first->second;
                 offset = offset * rotation;
                 QuaternionNormalize(offset);
             }
@@ -539,13 +569,16 @@ struct ModelRenderer::Impl
         return true; // A grabbed ring must not fall through to camera input.
     }
 
-    void endBoneRotation() { m_boneDrag.reset(); }
+    void endRotation() { m_rotationDrag.reset(); }
 
-    void drawBoneGizmo(int bone)
+    void drawRotationGizmo(RotationTarget target)
     {
+        const auto pose = gizmoFrame(target);
+        if (!pose)
+            return;
         constexpr float colors[][3] = {{1, 0.18f, 0.18f}, {0.25f, 1, 0.25f}, {0.25f, 0.55f, 1}};
-        gizmoSegments(bone, [&](int axis, const Vector &from, const Vector &to) {
-            if (m_boneDrag && m_boneDrag->bone == bone && m_boneDrag->axis == axis)
+        gizmoSegments(*pose, [&](int axis, const Vector &from, const Vector &to) {
+            if (m_rotationDrag && m_rotationDrag->target == target && m_rotationDrag->axis == axis)
                 hlmv_gl::glColor3f(1, 1, 0.25f);
             else
                 hlmv_gl::glColor3f(colors[axis][0], colors[axis][1], colors[axis][2]);
@@ -658,7 +691,7 @@ struct ModelRenderer::Impl
         const auto &s = *m_settings;
         return (s.wireframeOverlay && !s.wireframe) || s.showOriginAxis || s.showBones || s.showAttachments ||
                s.showHitboxes || s.showNormals || (s.showTangents && m_mesh.hasTangents) || s.highlightBone >= 0 ||
-               s.highlightHitbox >= 0 || gizmoBone() >= 0;
+               s.highlightHitbox >= 0 || gizmoTarget().has_value();
     }
 
     void drawOverlays()
@@ -712,12 +745,14 @@ struct ModelRenderer::Impl
         const auto vertex = [&](const Vector &p) { hlmv_gl::glVertex3f(p.x, p.y, p.z); };
         const auto line = [&](const Vector &from, const Vector &to) { vertex(from); vertex(to); };
         // HLMV's drawTransform: the matrix axes in red, green and blue.
-        const auto axes = [&](const matrix3x4_t &m, float length) {
+        const auto axes = [&](const matrix3x4_t &m, float length, bool jiggleYForward = false) {
             const auto origin = m.GetOrigin();
             for (int axis = 0; axis < 3; ++axis)
             {
                 hlmv_gl::glColor3f(axis == 0, axis == 1, axis == 2);
-                line(origin, origin + m.GetColumn(MatrixAxisType_t(axis)).Normalized() * length);
+                const int column = jiggleYForward && axis != 0 ? 3 - axis : axis;
+                const float direction = jiggleYForward && axis == 1 ? -length : length;
+                line(origin, origin + m.GetColumn(MatrixAxisType_t(column)).Normalized() * direction);
             }
         };
 
@@ -802,13 +837,14 @@ struct ModelRenderer::Impl
                     line(m_pose[parent].GetOrigin(), bone.GetOrigin());
                 }
                 if (highlightBone < 0 || size_t(highlightBone) == i)
-                    axes(bone, s.originAxisLength * 0.4f);
+                    axes(bone, s.originAxisLength * 0.4f,
+                         highlightBone >= 0 && s.animation && s.animation->JiggleUsesYForward(highlightBone));
             }
         if (s.showAttachments)
             for (const auto &attachment : m_mesh.attachments)
                 axes(ConcatTransforms(m_pose[attachment.bone], attachment.local), s.originAxisLength * 0.4f);
-        if (const int bone = gizmoBone(); bone >= 0)
-            drawBoneGizmo(bone);
+        if (const auto target = gizmoTarget())
+            drawRotationGizmo(*target);
         hlmv_gl::glEnd();
         hlmv_gl::glEnable(GL_DEPTH_TEST);
 
@@ -934,6 +970,17 @@ struct ModelRenderer::Impl
         m_drawnVertices.erase(std::ranges::unique(m_drawnVertices).begin(), m_drawnVertices.end());
     }
 
+    const MdlEyeSettings &eyes() const
+    {
+        return m_settings && m_settings->eyeEdits ? *m_settings->eyeEdits : m_mesh.eyes;
+    }
+
+    float eyeMaxDeflection() const
+    {
+        const float stored = eyes().maxDeflection.value_or(0.f);
+        return stored != 0.f ? std::clamp(stored, -1.f, 1.f) : 0.866f;
+    }
+
     // HLMV's StudioModel::SetViewTarget: look 32 units ahead of the "eyes" attachment, or at the camera with
     // Enable Eye Look, deflected by the eyes_updown / eyes_rightleft flex controllers and clamped to the
     // model's max eye deflection.
@@ -963,22 +1010,19 @@ struct ModelRenderer::Impl
             distance = separation / std::tan(std::clamp(angle, 0.001f, 1.5706963f));
         }
         local.NormalizeInPlace();
-        const auto controller = [&](std::string_view key) {
-            const auto &controllers = m_mesh.flex.controllers;
-            for (size_t i = 0; i < controllers.size(); ++i)
-                if (vstd::iequals(controllers[i].name, key))
-                {
-                    const float raw = m_settings && i < m_settings->flexRaw.size() ? m_settings->flexRaw[i] : 0.f;
-                    return raw * (controllers[i].max - controllers[i].min) + controllers[i].min;
-                }
-            return 0.f;
+        const auto controller = [&](size_t axis) {
+            const auto &[i, range] = eyes().look[axis];
+            if (i < 0)
+                return 0.f;
+            const float raw = m_settings && size_t(i) < m_settings->flexRaw.size() ? m_settings->flexRaw[i] : 0.f;
+            return std::lerp(range.min, range.max, raw);
         };
         // AngleVectors(QAngle(updown, rightleft, 0)) forward with x dropped, scaled by local.x^2
-        const float pitch = DEG2RAD(controller("eyes_updown"));
-        const float yaw = DEG2RAD(controller("eyes_rightleft"));
+        const float pitch = DEG2RAD(controller(1));
+        const float yaw = DEG2RAD(controller(0));
         local += Vector(0, std::cos(pitch) * std::sin(yaw), -std::sin(pitch)) * (local.x * local.x);
         local.NormalizeInPlace();
-        const float maxDeflection = m_mesh.maxEyeDeflection;
+        const float maxDeflection = eyeMaxDeflection();
         if (local.x < maxDeflection)
         {
             const float d2 = local.LengthSqr() - local.x * local.x;
@@ -997,21 +1041,25 @@ struct ModelRenderer::Impl
     // to the eye shaders.
     void updateEyes()
     {
-        m_eyeStates.resize(m_mesh.eyeballs.size());
-        m_eyeForward.resize(m_mesh.eyeballs.size());
-        if (m_mesh.eyeballs.empty())
+        const auto &eyeballs = eyes().eyeballs;
+        m_eyeStates.resize(eyeballs.size());
+        m_eyeForward.resize(eyeballs.size());
+        if (eyeballs.empty())
             return;
-        const auto target = eyeViewTarget();
-        for (size_t i = 0; i < m_mesh.eyeballs.size(); ++i)
+        const bool allRest = m_settings && m_settings->eyeRestDirection;
+        const auto target = allRest ? Vector(0, 0, 0) : eyeViewTarget();
+        for (size_t i = 0; i < eyeballs.size(); ++i)
         {
-            const auto &eyeball = m_mesh.eyeballs[i];
+            const auto &eyeball = eyeballs[i];
+            const bool rest = allRest || (m_settings && size_t(m_settings->gizmoEye) == i);
             const auto &bone = m_pose[eyeball.bone];
             // HLMV's studiorender config: no eye shift, eyes move, no extra eye size.
             const auto org = VectorTransform(eyeball.org, bone);
             auto up = VectorRotate(eyeball.up, bone);
-            auto forward = (target - org).Normalized();
+            auto forward = (rest ? VectorRotate(eyeball.forward, bone) : target - org).Normalized();
             auto right = CrossProduct(forward, up).Normalized();
-            forward = (forward + (eyeball.zoffset + eyeball.zoffset) * right).Normalized(); // shift N degrees off the target
+            if (!rest)
+                forward = (forward + (eyeball.zoffset + eyeball.zoffset) * right).Normalized(); // shift N degrees off the target
             right = CrossProduct(forward, up).Normalized();
             up = CrossProduct(right, forward).Normalized();
             m_eyeForward[i] = forward;
@@ -1054,10 +1102,11 @@ struct ModelRenderer::Impl
             result.attachments.push_back({m_mesh.info.attachments[i], boneName(attachment.bone), world.GetOrigin(),
                                            world.GetColumn(FORWARD_AXIS), world.GetColumn(LEFT_AXIS), world.GetColumn(UP_AXIS)});
         }
-        result.eyes.reserve(m_mesh.eyeballs.size());
-        for (size_t i = 0; i < m_mesh.eyeballs.size() && i < m_eyeForward.size(); ++i)
+        const auto &eyeballs = eyes().eyeballs;
+        result.eyes.reserve(eyeballs.size());
+        for (size_t i = 0; i < eyeballs.size() && i < m_eyeForward.size(); ++i)
         {
-            const auto &eyeball = m_mesh.eyeballs[i];
+            const auto &eyeball = eyeballs[i];
             if (size_t(eyeball.bone) >= m_pose.size())
                 continue;
             result.eyes.push_back({boneName(eyeball.bone), VectorTransform(eyeball.org, m_pose[eyeball.bone]), m_eyeForward[i],
@@ -1068,13 +1117,13 @@ struct ModelRenderer::Impl
         {
             const auto &controller = m_mesh.flex.controllers[i];
             const float raw = m_settings && i < m_settings->flexRaw.size() ? m_settings->flexRaw[i] : 0.f;
-            result.flexControllers.push_back({controller.name, controller.min, controller.max,
-                                              raw * (controller.max - controller.min) + controller.min});
+            const auto range = ControllerRange(m_mesh.flex, int(i), eyes().look);
+            result.flexControllers.push_back({controller.name, range.min, range.max, std::lerp(range.min, range.max, raw)});
         }
-        result.maxEyeDeflection = m_mesh.maxEyeDeflection;
+        result.maxEyeDeflection = eyeMaxDeflection();
         result.bones = int(m_pose.size());
         result.materials = m_mesh.textures;
-        if (!m_mesh.eyeballs.empty() && !m_pose.empty())
+        if (!eyeballs.empty() && !m_pose.empty() && !(m_settings && m_settings->eyeRestDirection))
             result.eyeTarget = eyeViewTarget();
         return result;
     }
@@ -1195,9 +1244,12 @@ struct ModelRenderer::Impl
             return;
         m_flexRevision = m_settings->flexRevision;
         std::vector<float> controllers(flex.controllers.size());
-        for (size_t i = 0; i < controllers.size(); ++i)
-            controllers[i] = m_settings->flexRaw[i] * (flex.controllers[i].max - flex.controllers[i].min) + flex.controllers[i].min;
-        m_flexWeights = RunFlexRules(flex, controllers);
+        const auto &edits = eyes().look;
+        for (size_t i = 0; i < controllers.size(); ++i) {
+            const auto range = ControllerRange(flex, int(i), edits);
+            controllers[i] = std::lerp(range.min, range.max, m_settings->flexRaw[i]);
+        }
+        m_flexWeights = RunFlexRules(flex, controllers, edits);
         m_cpuFlexDirty = true;
         if (m_hardwareFlex)
             m_hardwareFlex->setWeights(flex, m_flexWeights);
@@ -1406,11 +1458,12 @@ struct ModelRenderer::Impl
     std::vector<Vertex> m_flexedVertices;
     std::vector<Vertex> m_skinnedVertices;
     std::vector<matrix3x4_t> m_pose; // bone-to-model for the drawn pose
-    struct BoneDrag {
-        int bone, axis;
+    struct RotationDrag {
+        RotationTarget target;
+        int axis;
         Vector2D tangent;
     };
-    std::optional<BoneDrag> m_boneDrag;
+    std::optional<RotationDrag> m_rotationDrag;
     bool m_geometryDirty = false;
     bool m_cpuFlexDirty = false, m_debugVerticesDirty = false;
     std::vector<uint32_t> m_drawnVertices; // vertices of the selected submodels, for normal overlays
@@ -1504,9 +1557,9 @@ void ModelRenderer::readPixels(int width, int height, std::span<std::uint8_t> rg
 bool ModelRenderer::animating() const { return d->m_materialClock.has_value() && !d->m_animatedMaterials.empty(); }
 std::optional<int> ModelRenderer::exitCode() const { return d->m_exitCode; }
 bool ModelRenderer::drag(Drag mode, float dx, float dy) { return d->drag(mode, dx, dy); }
-bool ModelRenderer::beginBoneRotation(float x, float y) { return d->beginBoneRotation(x, y); }
-bool ModelRenderer::dragBoneRotation(float dx, float dy) { return d->dragBoneRotation(dx, dy); }
-void ModelRenderer::endBoneRotation() { d->endBoneRotation(); }
+bool ModelRenderer::beginRotation(float x, float y) { return d->beginRotation(x, y); }
+bool ModelRenderer::dragRotation(float dx, float dy) { return d->dragRotation(dx, dy); }
+void ModelRenderer::endRotation() { d->endRotation(); }
 bool ModelRenderer::wheel(float delta) { return d->wheel(delta); }
 void ModelRenderer::setCamera(float yaw, float pitch, float zoom, Vector pan) { d->setCamera(yaw, pitch, zoom, pan); }
 ViewportInspection::Camera ModelRenderer::camera() const { return d->camera(); }

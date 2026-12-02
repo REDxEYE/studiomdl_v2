@@ -46,6 +46,10 @@ MdlMesh LoadViewerModel(std::string_view path, ViewportSettings &settings,
     settings.gizmoBone = -1;
     ResetViewerFlex(settings, mesh.flex.controllers);
     settings.eyeConvergence = 0.f;
+    settings.eyeRestDirection = false;
+    settings.eyeEdits.reset();
+    settings.gizmoEye = -1;
+    settings.reportEyeRotation = {};
     settings.materialEdits.assign(mesh.textures.size(), {});
     ++settings.materialRevision;
     return mesh;

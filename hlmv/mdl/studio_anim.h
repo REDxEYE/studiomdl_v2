@@ -79,6 +79,10 @@ public:
     std::optional<JiggleParams> GetJiggle(int bone) const;
     bool SetJiggle(int bone, const std::optional<JiggleParams> &params);
 
+    // Preview only: simulate with local +Y forward without changing the MDL skeleton.
+    bool JiggleUsesYForward(int bone) const;
+    void SetJiggleYForward(int bone, bool enabled);
+
 private:
     struct Impl;
     std::unique_ptr<Impl> d;

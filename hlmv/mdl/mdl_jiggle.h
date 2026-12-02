@@ -8,6 +8,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -67,4 +68,6 @@ std::string RebuildMdlJiggles(std::string mdl, const JiggleEdits &edits);
 // and into the other .vtx files and the .phy that match it. All files are written through WriteAssetFile (temporary file,
 // fsync, rename); when one fails, the ones already replaced are restored from their old bytes. Returns notes on files
 // written and stale ones skipped. Throws std::runtime_error.
-std::vector<std::string> SaveMdlJiggles(std::string_view mdlPath, const JiggleEdits &edits);
+// Also rebakes +Y as +Z on each selected bone. Unsupported layouts are rejected before writing.
+std::vector<std::string> SaveMdlJiggles(std::string_view mdlPath, const JiggleEdits &edits,
+                                       std::span<const int> bakeBones = {});

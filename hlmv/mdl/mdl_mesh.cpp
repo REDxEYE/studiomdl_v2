@@ -13,6 +13,7 @@
 
 #include "render_math.h"
 #include "tier1_v2/path_utils.hpp"
+#include "tier1_v2/string_utils.hpp"
 
 #include "game_filesystem.h"
 #include "studiomdl/optimize.h"
@@ -52,11 +53,14 @@ namespace {
                 Fail("record outside file bounds");
             return p;
         }
+        std::string_view bytes() const { return {reinterpret_cast<const char *>(m_data.get()), m_size}; }
 
         // `count` records at at(0)..at(count - 1); accessors are only called for a non-empty table (they assert i < count).
         template<class At>
         void CheckTable(const int count, At at) const {
-            if (count)
+            if (count < 0)
+                Fail("negative table count");
+            if (count > 0)
                 Check(at(0), count);
         }
 
@@ -98,6 +102,11 @@ namespace {
         static_assert(sizeof(T) % sizeof(float) == 0);
         const auto* f = reinterpret_cast<const float*>(&value);
         return std::all_of(f, f + sizeof(T) / sizeof(float), [](const float x) { return std::isfinite(x); });
+    }
+
+    MdlEyeball ReadEye(const StudioFile &mdl, const mstudioeyeball_t &eye) {
+        return {eye.bone, eye.org, eye.up, eye.forward, eye.zoffset, eye.radius, eye.iris_scale,
+                eye.sznameindex ? mdl.String(eye.pszName()) : std::string{}};
     }
 
     struct Skeleton {
@@ -472,6 +481,14 @@ MdlMesh LoadMdlMesh(const std::string_view path) {
     ReadOverlays(mdl, hdr, boneCount, result);
     result.vertices = ReadVertices(vvd, vertexHeader, rigid ? 0 : boneCount, result.weights);
     result.flex = ReadFlexHeader(mdl, hdr);
+    for (size_t axis = 0; axis < result.eyes.look.size(); ++axis) {
+        const auto &controllers = result.flex.controllers;
+        const auto found = std::ranges::find_if(controllers, [axis](const FlexController &controller) {
+            return vstd::iequals(controller.name, EyeLookControllerNames[axis]);
+        });
+        if (found != controllers.end())
+            result.eyes.look[axis] = {int(found - controllers.begin()), {found->min, found->max}};
+    }
     const int textureCount = hdr->numtextures;
     result.textures = mdl.Names(textureCount, [&](int i) { return hdr->pTexture(i); },
                                 [](auto* t) { return t->pszName(); });
@@ -526,17 +543,14 @@ MdlMesh LoadMdlMesh(const std::string_view path) {
             // studiorender's eyeball path: meshes with materialtype 1 draw eyeball[materialparam] of their model.
             const int eyeballCount = model->numeyeballs;
             mdl.CheckTable(eyeballCount, [&](int i) { return model->pEyeball(i); });
-            const int firstEyeball = int(result.eyeballs.size());
+            const int firstEyeball = int(result.eyes.eyeballs.size());
             for (int i = 0; i < eyeballCount; ++i) {
                 const auto* eyeball = model->pEyeball(i);
                 if (eyeball->bone < 0 || eyeball->bone >= boneCount || !Finite(eyeball->org) || !Finite(eyeball->up) ||
                     !Finite(eyeball->forward) || !std::isfinite(eyeball->zoffset) || !std::isfinite(eyeball->radius) ||
                     !std::isfinite(eyeball->iris_scale) || eyeball->iris_scale == 0)
                     mdl.Fail("invalid eyeball");
-                result.eyeballs.push_back({
-                    eyeball->bone, eyeball->org, eyeball->up, eyeball->forward, eyeball->zoffset,
-                    eyeball->radius, eyeball->iris_scale
-                });
+                result.eyes.eyeballs.push_back(ReadEye(mdl, *eyeball));
             }
             for (int meshID = 0; meshID < meshCount; ++meshID) {
                 const auto* mesh = model->pMesh(meshID);
@@ -571,10 +585,11 @@ MdlMesh LoadMdlMesh(const std::string_view path) {
         SkinVertices(result, result.vertices, result.bones, rest);
     if (!FrameVertices(result, result.weights.empty() ? result.vertices : rest))
         mdl.Fail("invalid or degenerate mesh bounds");
-    if (hdr->studiohdr2index)
-        if (const float deflection = mdl.Check(hdr->pStudioHdr2())->flMaxEyeDeflection;
-            std::isfinite(deflection) && deflection != 0.0f)
-            result.maxEyeDeflection = deflection;
+    if (hdr->studiohdr2index) {
+        const float deflection = mdl.Check(hdr->pStudioHdr2())->flMaxEyeDeflection;
+        if (std::isfinite(deflection))
+            result.eyes.maxDeflection = deflection;
+    }
     mdl.CheckTable(hdr->nummouths, [&](int i) { return hdr->pMouth(i); });
     for (int i = 0; i < hdr->nummouths; ++i) {
         const auto *mouth = hdr->pMouth(i);
@@ -585,6 +600,112 @@ MdlMesh LoadMdlMesh(const std::string_view path) {
     }
     result.info = ReadInfo(mdl, hdr);
     return result;
+}
+
+bool ValidEyeball(const MdlEyeball &eye)
+{
+    if (!Finite(eye.org) || !Finite(eye.up) || !Finite(eye.forward) ||
+        !std::isfinite(eye.radius) || eye.radius < 0 || !std::isfinite(eye.zoffset) ||
+        !std::isfinite(eye.irisScale) || eye.irisScale == 0)
+        return false;
+    const float basis = CrossProduct(eye.forward, eye.up).LengthSqr();
+    return std::isfinite(basis) && basis > 1e-8f;
+}
+
+std::optional<matrix3x4_t> EyeballRotationFrame(const MdlEyeball &eye)
+{
+    if (!ValidEyeball(eye))
+        return std::nullopt;
+    const auto forward = eye.forward.Normalized();
+    const auto left = CrossProduct(eye.up, forward).Normalized();
+    matrix3x4_t frame;
+    frame.Init(forward, left, CrossProduct(forward, left), eye.org);
+    return frame;
+}
+
+bool RotateEyeball(MdlEyeball &eye, int localAxis, float degrees)
+{
+    const auto frame = EyeballRotationFrame(eye);
+    if (!frame)
+        return false;
+    Quaternion rotation;
+    AxisAngleQuaternion(frame->GetColumn(MatrixAxisType_t(localAxis)), degrees, rotation);
+    eye.up = VectorRotate(eye.up, rotation);
+    eye.forward = VectorRotate(eye.forward, rotation);
+    return true;
+}
+
+void SaveMdlEyes(std::string_view path, const MdlEyeSettings &original, const MdlEyeSettings &edited)
+{
+    if (original == edited)
+        return;
+    if (!std::filesystem::is_regular_file(vstd::paths::to_fs(path)))
+        ThrowAssetError(path, "expected an existing MDL at this path");
+    const StudioFile mdl(path);
+    auto *hdr = mdl.header<studiohdr_t>();
+    if (hdr->id != IDSTUDIOHEADER || hdr->version != STUDIO_VERSION || hdr->length < 0 ||
+        size_t(hdr->length) != mdl.bytes().size() || original.eyeballs.size() != edited.eyeballs.size())
+        mdl.Fail("expected an intact IDST MDL v49");
+
+    if (original.look != edited.look) {
+        mdl.CheckTable(hdr->numflexcontrollers, [&](int i) { return hdr->pFlexcontroller(LocalFlexController_t(i)); });
+        for (size_t axis = 0; axis < edited.look.size(); ++axis) {
+            const auto &before = original.look[axis], &after = edited.look[axis];
+            if (before == after)
+                continue;
+            if (after.index != before.index || after.index < 0 || after.index >= hdr->numflexcontrollers ||
+                !std::isfinite(after.range.min) || !std::isfinite(after.range.max) || after.range.min > after.range.max)
+                mdl.Fail("invalid eye look range");
+            auto &disk = *hdr->pFlexcontroller(LocalFlexController_t(after.index));
+            if (!vstd::iequals(mdl.String(disk.pszName()), EyeLookControllerNames[axis]) ||
+                FlexRange{disk.min, disk.max} != before.range)
+                mdl.Fail("an eye look controller changed on disk; reopen the model");
+            disk.min = after.range.min;
+            disk.max = after.range.max;
+        }
+    }
+    size_t index = 0;
+    mdl.CheckTable(hdr->numbodyparts, [&](int i) { return hdr->pBodypart(i); });
+    for (int b = 0; b < hdr->numbodyparts; ++b) {
+        const auto *body = hdr->pBodypart(b);
+        mdl.CheckTable(body->nummodels, [&](int i) { return body->pModel(i); });
+        for (int m = 0; m < body->nummodels; ++m) {
+            auto *model = body->pModel(m);
+            mdl.CheckTable(model->numeyeballs, [&](int i) { return model->pEyeball(i); });
+            for (int e = 0; e < model->numeyeballs; ++e, ++index) {
+                if (index >= original.eyeballs.size())
+                    mdl.Fail("eyeball table changed on disk; reopen the model");
+                const auto &before = original.eyeballs[index], &after = edited.eyeballs[index];
+                if (before == after)
+                    continue;
+                auto &disk = *model->pEyeball(e);
+                if (ReadEye(mdl, disk) != before)
+                    mdl.Fail("an edited eyeball changed on disk; reopen the model");
+                if (!ValidEyeball(after) || after.bone < 0 || after.bone >= hdr->numbones || after.name != before.name)
+                    mdl.Fail("invalid eyeball edit");
+                disk.bone = after.bone;
+                disk.org = after.org;
+                disk.up = after.up;
+                disk.forward = after.forward;
+                disk.zoffset = after.zoffset;
+                disk.radius = after.radius;
+                disk.iris_scale = after.irisScale;
+            }
+        }
+    }
+    if (index != original.eyeballs.size())
+        mdl.Fail("eyeball table changed on disk; reopen the model");
+    if (edited.maxDeflection != original.maxDeflection) {
+        if (!hdr->studiohdr2index || !original.maxDeflection || !edited.maxDeflection ||
+            !std::isfinite(*edited.maxDeflection) || std::abs(*edited.maxDeflection) > 1.f)
+            mdl.Fail("invalid maximum eye deflection");
+        auto &disk = mdl.Check(hdr->pStudioHdr2())->flMaxEyeDeflection;
+        if (disk != *original.maxDeflection)
+            mdl.Fail("maximum eye deflection changed on disk; reopen the model");
+        disk = *edited.maxDeflection;
+    }
+    // Eye fields do not change file layout or mesh data; keep the identifier shared with VVD/VTX/PHY/ANI.
+    WriteAssetFile(path, mdl.bytes());
 }
 
 bool FrameVertices(MdlMesh &mesh, const std::span<const Vertex> vertices) {

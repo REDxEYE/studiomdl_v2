@@ -68,6 +68,7 @@
 #endif
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <stdexcept>
 
@@ -77,6 +78,7 @@ constexpr auto Title = "HLMV — wxWidgets";
 struct ModelControls {
     ModelPanelData model;
     FlexPanelData flex;
+    EyePanelData eyes;
     std::vector<std::string> bones;
     std::vector<std::string> sequences;
     std::vector<std::string> textures, materialPaths;
@@ -137,7 +139,7 @@ public:
             Bind(event, [this](wxMouseEvent &e) {
                 if (e.LeftIsDown() || e.MiddleIsDown() || e.RightIsDown()) {
                     if (e.GetButton() == wxMOUSE_BTN_LEFT && m_scene) {
-                        m_scene->renderer->endBoneRotation();
+                        m_scene->renderer->endRotation();
                         Refresh(false);
                     }
                 } else
@@ -162,7 +164,7 @@ public:
             scene->settings.speedScale = m_scene->settings.speedScale;
         }
         auto mesh = LoadViewerModel(path, scene->settings);
-        ModelControls controls{ModelPanelData(mesh), FlexPanelData(mesh), mesh.info.bones,
+        ModelControls controls{ModelPanelData(mesh), FlexPanelData(mesh), EyePanelData(mesh), mesh.info.bones,
                                scene->settings.animation ? std::vector<std::string>{} : mesh.info.sequences,
                                mesh.textures, mesh.materialPaths, {}};
         if (!MakeCurrent())
@@ -262,7 +264,7 @@ private:
         CaptureMouse();
         const auto size = GetClientSize();
         if (event.GetButton() == wxMOUSE_BTN_LEFT && !event.ControlDown() &&
-            m_scene->renderer->beginBoneRotation(float(event.GetX()) / size.x, float(event.GetY()) / size.y)) {
+            m_scene->renderer->beginRotation(float(event.GetX()) / size.x, float(event.GetY()) / size.y)) {
             Refresh(false);
             return;
         }
@@ -276,7 +278,7 @@ private:
     void EndDrag()
     {
         if (m_scene) {
-            m_scene->renderer->endBoneRotation();
+            m_scene->renderer->endRotation();
             Refresh(false);
         }
 #if defined(__WXMSW__)
@@ -327,7 +329,7 @@ private:
         const auto delta = position - m_mouse;
         m_mouse = position;
         const auto size = GetClientSize();
-        if (event.LeftIsDown() && m_scene->renderer->dragBoneRotation(float(delta.m_x) / size.x, float(delta.m_y) / size.y)) {
+        if (event.LeftIsDown() && m_scene->renderer->dragRotation(float(delta.m_x) / size.x, float(delta.m_y) / size.y)) {
             Refresh(false);
             return;
         }
@@ -607,9 +609,10 @@ public:
                 }, Visibility(row), [choice](int selected) { choice->SetSelection(selected); }};
     }
 
-    CheckField AddCheck(QcCell cell, const char *label, std::function<void(bool)> changed) override
+    CheckField AddCheck(QcCell cell, const char *label, std::function<void(bool)> changed, uint32_t rgb = 0) override
     {
         auto *box = new wxCheckBox(this, wxID_ANY, Utf8(label));
+        Tint(box, rgb);
         box->Bind(wxEVT_CHECKBOX, [changed = std::move(changed)](wxCommandEvent &event) { changed(event.IsChecked()); });
         Place(cell, box);
         return {[box](bool checked) { box->SetValue(checked); }, Visibility(box),
@@ -639,9 +642,10 @@ public:
         return {[slider, steps](float value) { slider->SetValue(wxRound(value * steps)); }, Visibility(row)};
     }
 
-    Text AddLabel(QcCell cell) override
+    Text AddLabel(QcCell cell, uint32_t rgb = 0) override
     {
         auto *label = new wxStaticText(this, wxID_ANY, "");
+        Tint(label, rgb);
         Place(cell, label);
         return [this, label](std::string_view text) {
             const auto value = Utf8(text);
@@ -685,10 +689,32 @@ public:
     }
 
     NumberField AddNumber(QcCell cell, std::function<void(float)> changed, const char *label,
-                          float min, float max) override
+                          float min, float max, uint32_t rgb = 0) override
     {
-        auto *row = Row(cell, label);
-        auto *spin = new wxSpinCtrlDouble(row, wxID_ANY, {}, wxDefaultPosition, wxSize(93, -1),
+        return MakeNumber(Row(cell, label, rgb), std::move(changed), min, max);
+    }
+
+    VectorField AddVector(QcCell cell, const char *label, QcVectorSize size, VectorChanged changed) override
+    {
+        auto *row = new wxPanel(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_SIMPLE);
+        auto *layout = new wxBoxSizer(wxHORIZONTAL);
+        row->SetSizer(layout);
+        layout->Add(new wxStaticText(row, wxID_ANY, Utf8(label)), 0, wxALIGN_CENTER_VERTICAL | wxLEFT, 5);
+        VectorField field{size, {}, Visibility(row)};
+        for (int i = 0; i < int(size); ++i) {
+            auto *part = MakeRow(row, QcAxisLabels[i], QcAxisColors[i]);
+            field.components[i] = MakeNumber(part, [changed, i](float value) { changed(i, value); }, -100000, 100000,
+                                              wxDefaultSize);
+            layout->Add(part, 0, wxALIGN_CENTER_VERTICAL | wxALL, 2);
+        }
+        m_grid->Add(row, wxGBPosition(cell.row, cell.column), wxGBSpan(cell.height, cell.span));
+        return field;
+    }
+
+    NumberField MakeNumber(wxPanel *row, std::function<void(float)> changed, float min, float max,
+                           wxSize size = wxSize(93, -1))
+    {
+        auto *spin = new wxSpinCtrlDouble(row, wxID_ANY, {}, wxDefaultPosition, size,
                                           wxSP_ARROW_KEYS, min, max, 0, .05);
         spin->SetDigits(3);
         row->GetSizer()->Add(spin, 1, wxALIGN_CENTER_VERTICAL);
@@ -697,7 +723,8 @@ public:
         });
         return {[spin](float value, float step) {
                     spin->SetIncrement(step);
-                    spin->SetValue(value);
+                    // GTK reparses the displayed text on focus loss. Seed the same three-digit value.
+                    spin->SetValue(std::round(double(value) * 1000.0) / 1000.0);
                 }, Visibility(row), [row](bool enabled) { row->Enable(enabled); }};
     }
 
@@ -740,14 +767,29 @@ private:
         m_grid->Add(widget, wxGBPosition(cell.row, cell.column), wxGBSpan(cell.height, cell.span), wxEXPAND);
     }
 
-    wxPanel *Row(QcCell cell, const char *label)
+    static void Tint(wxWindow *widget, uint32_t rgb)
     {
-        auto *row = new wxPanel(this);
-        auto *sizer = new wxBoxSizer(wxHORIZONTAL);
-        if (*label)
-            sizer->Add(new wxStaticText(row, wxID_ANY, Utf8(label)), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
-        row->SetSizer(sizer);
+        if (rgb)
+            widget->SetForegroundColour(wxColour((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255));
+    }
+
+    wxPanel *Row(QcCell cell, const char *label, uint32_t rgb = 0)
+    {
+        auto *row = MakeRow(this, label, rgb);
         Place(cell, row);
+        return row;
+    }
+
+    static wxPanel *MakeRow(wxWindow *parent, const char *label, uint32_t rgb)
+    {
+        auto *row = new wxPanel(parent);
+        auto *sizer = new wxBoxSizer(wxHORIZONTAL);
+        if (*label) {
+            auto *text = new wxStaticText(row, wxID_ANY, Utf8(label));
+            Tint(text, rgb);
+            sizer->Add(text, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
+        }
+        row->SetSizer(sizer);
         return row;
     }
 
@@ -810,7 +852,7 @@ public:
         auto *layout = new wxBoxSizer(wxVERTICAL);
         m_viewport = new Viewport(this);
         layout->Add(m_viewport, 1, wxEXPAND);
-        m_viewport->SetDropTarget(new ModelDropTarget([this](const wxString &path) { CallAfter(&Viewer::Open, path); }));
+        m_viewport->SetDropTarget(new ModelDropTarget([this](const wxString &path) { CallAfter([this, path] { Open(path); }); }));
         auto *tabs = new wxNotebook(this, wxID_ANY);
         auto *frameRow = new wxBoxSizer(wxHORIZONTAL);
         frameRow->Add(new wxStaticText(this, wxID_ANY, "Frame"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
@@ -855,6 +897,8 @@ public:
         m_bonesTab->AddLabel({2, 0})("Drag a colored ring to rotate about a local bone axis.");
         tabs->AddPage(m_bonesTab, "Bones");
         tabs->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this, tabs](wxBookCtrlEvent &event) {
+            if (event.GetEventObject() == tabs && tabs->GetCurrentPage() != m_eyesPanel)
+                m_eyesPanel->eyes->EndRotation();
             if (auto *settings = m_viewport->Settings()) {
                 settings->showBoneGizmo = tabs->GetCurrentPage() == m_bonesTab;
                 m_viewport->Refresh(false);
@@ -864,7 +908,7 @@ public:
         m_jigglePanel = new WxQcForm(tabs);
         m_jigglePanel->jiggle.emplace(*m_jigglePanel, [this] { m_viewport->Refresh(false); }, [this](std::string_view error) {
             wxMessageBox(wxString::FromUTF8(error.data(), error.size()), "Save MDL", wxOK | wxICON_ERROR, this);
-        });
+        }, [this](std::string_view path) { return Open(wxString::FromUTF8(path.data(), path.size())); });
         tabs->AddPage(m_jigglePanel, "Jiggle Bones");
         const auto frame = [this] { return m_sequencePanel->sequence->CurrentFrame(); };
         m_ikRule = new WxQcForm(tabs);
@@ -922,7 +966,8 @@ public:
             const auto *page = tabs->GetCurrentPage();
             const int height = page == m_flexPanel ? std::clamp(GetClientSize().y / 2, 180, 380)
                              : page == m_jigglePanel ? std::clamp(GetClientSize().y / 2, 180, 395)
-                             : page == m_materialsPanel ? 308 : page == m_eyesPanel ? 210 : 180;
+                             : page == m_eyesPanel ? std::clamp(GetClientSize().y / 2, 210, 420)
+                             : page == m_materialsPanel ? 308 : 180;
             tabs->SetMinSize(wxSize(-1, height));
         };
         tabs->Bind(wxEVT_NOTEBOOK_PAGE_CHANGED, [this, tabs, fitTabs](wxBookCtrlEvent &event) {
@@ -968,11 +1013,11 @@ public:
         });
     }
 
-    void Open(const wxString &path)
+    bool Open(const wxString &path)
     {
         try {
             if (m_shaders.empty() && !ChooseShaders())
-                return;
+                return false;
             const auto modelPath = path.utf8_string();
             auto model = m_viewport->Load(modelPath, m_shaders);
             auto &materialPanel = *m_materialsPanel->materials;
@@ -988,7 +1033,7 @@ public:
             m_jigglePanel->jiggle->Load(modelPath, std::move(model.bones), m_viewport->Settings());
             m_modelPanel->Load(std::move(model.model), m_viewport->Settings());
             m_renderPanel->Enable();
-            m_eyesPanel->eyes->Load(model.flex, m_viewport->Settings());
+            m_eyesPanel->eyes->Load(model.flex, std::move(model.eyes), modelPath, m_viewport->Settings());
             m_flexPanel->Load(std::move(model.flex), m_viewport->Settings());
             m_path = path;
             for (int id : m_modelItems)
@@ -998,8 +1043,10 @@ public:
             m_clock.Start(16);
             SetTitle(wxString::FromUTF8(Title) + " - " + wxFileName(path).GetFullName());
             SetStatusText("Left drag: orbit | Right/middle drag: pan | Ctrl+left drag: light | Wheel: zoom");
+            return true;
         } catch (const std::exception &error) {
             wxMessageBox(wxString::FromUTF8(error.what()), "Could not open model", wxOK | wxICON_ERROR, this);
+            return false;
         }
     }
 
@@ -1092,7 +1139,7 @@ class App final : public wxApp {
         auto *viewer = new Viewer(std::move(m_shaders));
         viewer->Show();
         if (!m_model.empty())
-            viewer->CallAfter(&Viewer::Open, m_model);
+            viewer->CallAfter([viewer, path = m_model] { viewer->Open(path); });
         return true;
     }
 

@@ -4,6 +4,7 @@ add_library(hlmv_render STATIC
         game_filesystem.cpp
         mdl/mdl_flex.cpp
         mdl/mdl_jiggle.cpp
+        mdl/mdl_jiggle_axis.cpp
         mdl/mdl_mesh.cpp
         mdl/model_session.cpp
         mdl/studio_anim.cpp

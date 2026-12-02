@@ -1,7 +1,11 @@
 #include "mdl_jiggle.h"
+#include "mdl_mesh.h"
+#include "studio_anim.h"
 #include "studio.h"
+#include "tier1_v2/math_utils.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -81,10 +85,168 @@ struct TempDir
     TempDir() { Check(fs::create_directory(path), "temp dir"); }
     ~TempDir() { std::error_code ec; fs::remove_all(path, ec); }
 };
+
+void CheckYForward(const char *model)
+{
+    StudioAnimation animation(model);
+    constexpr int tip = 2, child = 3;
+    auto rule = animation.GetJiggle(tip);
+    Check(rule.has_value() && animation.GetJiggle(child).has_value(), "expected the fixture's jiggle chain");
+    rule->flags = JiggleParams::Flexible | JiggleParams::LengthConstraint;
+    rule->tipMass = 0;
+    Check(animation.SetJiggle(tip, rule) && animation.SetJiggle(child, std::nullopt), "cannot set up the chain");
+
+    std::vector<matrix3x4_t> rest, pose;
+    animation.SetUpBones(rest);
+    const auto column = [](const matrix3x4_t &m, int i) {
+        Vector v;
+        MatrixGetColumn(m, i, v);
+        return v;
+    };
+    const auto left = column(rest[tip], 0);
+    const auto childLocal = ConcatTransforms(InverseAffine(rest[tip]), rest[child]);
+    const auto samePose = [&](const matrix3x4_t &a, const matrix3x4_t &b) {
+        for (int i = 0; i < 4; ++i)
+            if ((column(a, i) - column(b, i)).LengthSqr() > 1e-5f)
+                return false;
+        return true;
+    };
+    const auto swing = [&] {
+        auto view = g_MatrixIdentity;
+        for (int i = 1; i <= 12; ++i) {
+            view.SetOrigin(left * (i * 0.2f));
+            animation.Advance(1.f / 120, 0);
+            animation.SetUpBones(pose, view);
+        }
+        Check(samePose(pose[child], ConcatTransforms(pose[tip], childLocal)), "child did not follow the corrected pose");
+    };
+    swing();
+    Check(column(pose[tip], 2).Dot(left) < -0.05f && std::abs(column(pose[tip], 1).Dot(left)) < 0.01f,
+          "stock tip did not bend along local Z");
+    animation.SetJiggleYForward(tip, true);
+    animation.SetUpBones(pose);
+    Check(samePose(pose[tip], rest[tip]) && samePose(pose[child], rest[child]),
+          "switching axes at the same timestamp changed the rest pose or retained stale velocity");
+    swing();
+    Check(column(pose[tip], 1).Dot(left) < -0.05f && std::abs(column(pose[tip], 2).Dot(left)) < 0.01f,
+          "corrected tip did not bend along local Y without twisting");
+    animation.SetJiggleYForward(tip, false);
+    animation.SetUpBones(pose);
+    Check(samePose(pose[tip], rest[tip]), "turning off correction did not reset the simulation");
+    swing();
+    Check(column(pose[tip], 2).Dot(left) < -0.05f, "turning off correction did not restore stock motion");
 }
 
-int main()
+void CheckBake(const fs::path &source)
 {
+    constexpr int tip = 2, child = 3;
+    const TempDir temp;
+    auto destination = temp.path / "baked.mdl";
+    const auto original = Read(source);
+    const auto *hdr = Hdr(original);
+    Check(hdr->numlocalattachments && hdr->numhitboxsets && hdr->pHitboxSet(0)->numhitboxes,
+          "fixture lacks an attachment or hitbox");
+    Write(destination, original);
+    for (const auto *ext : {".vvd", ".dx90.vtx"})
+        fs::copy_file(fs::path(source).replace_extension(ext), fs::path(destination).replace_extension(ext));
+    const auto path = destination.string();
+
+    const auto phy = fs::path(destination).replace_extension(".phy");
+    Write(phy, Companion(16, 12, hdr->checksum));
+    bool rejected = false;
+    try { SaveMdlJiggles(path, {}, std::array{tip}); }
+    catch (const std::runtime_error &e) { rejected = std::string_view(e.what()).find(".phy") != std::string_view::npos; }
+    Check(rejected && Read(destination) == original, "matching physics companion did not abort the bake");
+    fs::remove(phy);
+    const auto vvd = fs::path(destination).replace_extension(".vvd");
+    const auto vtx = fs::path(destination).replace_extension(".dx90.vtx");
+    auto unsupported = original;
+    auto *anim = Hdr(unsupported)->pLocalAnimdesc(1);
+    auto *first = reinterpret_cast<mstudio_rle_anim_t *>(reinterpret_cast<char *>(anim) + anim->animindex);
+    Check(first->pNext() && HasFlag(first->pNext()->flags, StudioAnimFlags::AnimRot), "fixture lacks an Euler track");
+    first->pNext()->bone = tip;
+    Write(destination, unsupported);
+    const auto vvdBefore = Read(vvd), vtxBefore = Read(vtx);
+    rejected = false;
+    try { SaveMdlJiggles(path, {}, std::array{tip}); }
+    catch (const std::runtime_error &e) { rejected = std::string_view(e.what()).find("Euler") != std::string_view::npos; }
+    Check(rejected && Read(destination) == unsupported && Read(vvd) == vvdBefore && Read(vtx) == vtxBefore,
+          "unsupported animated rotation touched the model or companions");
+    Write(destination, original);
+    rejected = false;
+    try { SaveMdlJiggles(path, {}, std::array{tip, 1}); }
+    catch (const std::runtime_error &) { rejected = true; }
+    Check(rejected && Read(destination) == original && Read(vvd) == vvdBefore && Read(vtx) == vtxBefore,
+          "an invalid second bone partially saved the first axis conversion");
+    SaveMdlJiggles(path, {}, std::array{tip});
+    const auto baked = Read(destination);
+    const auto checksum = Hdr(baked)->checksum;
+    Check(checksum != hdr->checksum && checksum == Field(Read(vvd), 8) && checksum == Field(Read(vtx), 16),
+          "baked checksum did not propagate");
+
+    StudioAnimation before(source.string()), after(path);
+    before.SetJiggleYForward(tip, true);
+    before.SetSequence(1);
+    after.SetSequence(1);
+    const auto beforeMesh = LoadMdlMesh(source.string()), afterMesh = LoadMdlMesh(path);
+    const auto *newHdr = Hdr(baked);
+    std::vector<matrix3x4_t> a, b;
+    std::vector<Vertex> va, vb;
+    auto view = g_MatrixIdentity;
+    const auto same = [](const matrix3x4_t &lhs, const matrix3x4_t &rhs) {
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 4; ++j)
+                if (std::abs(lhs[i][j] - rhs[i][j]) > 0.002f)
+                    return false;
+        return true;
+    };
+    for (int i = 0; i < 15; ++i) {
+        view.SetOrigin(Vector(i * .1f, 0, 0));
+        before.Advance(1.f / 120, 1);
+        after.Advance(1.f / 120, 1);
+        before.SetUpBones(a, view);
+        after.SetUpBones(b, view);
+        Check(same(a[child], b[child]), "baked child's pose differs from preview");
+        Check(same(ConcatTransforms(a[tip], hdr->pLocalAttachment(0)->local),
+                   ConcatTransforms(b[tip], newHdr->pLocalAttachment(0)->local)), "attachment moved after baking");
+        const auto &oldBox = *hdr->pHitboxSet(0)->pHitbox(0);
+        const auto &newBox = *newHdr->pHitboxSet(0)->pHitbox(0);
+        const Vector corner(newBox.bbmin.x, newBox.bbmax.y, newBox.bbmin.z);
+        Check(VectorTransform(oldBox.bbmin, a[tip]).DistToSqr(VectorTransform(corner, b[tip])) < 0.0001f,
+              "hitbox moved after baking");
+        SkinVertices(beforeMesh, beforeMesh.vertices, a, va);
+        SkinVertices(afterMesh, afterMesh.vertices, b, vb);
+        Check(!va.empty() && va.size() == vb.size(), "baked model lost its skinned mesh");
+        for (size_t j = 0; j < va.size(); ++j)
+            for (int axis = 0; axis < 3; ++axis)
+                Check(std::abs(va[j].position[axis] - vb[j].position[axis]) < 0.01f,
+                      "baked skin differs from preview");
+    }
+
+    Write(destination, original);
+    Write(vvd, vvdBefore);
+    Write(vtx, vtxBefore);
+    auto rule = *before.GetJiggle(tip);
+    rule.yawDamping += 1.f;
+    SaveMdlJiggles(path, {{tip, rule}}, std::array{tip, child});
+    const auto both = Read(destination);
+    const auto *bothHdr = Hdr(both);
+    const auto childBefore = hdr->pBone(child)->poseToBone;
+    matrix3x4_t childExpected;
+    childExpected.Init(Vector(1, 0, 0), Vector(0, 0, 1), Vector(0, -1, 0), Vector(0, 0, 0));
+    Check(same(bothHdr->pBone(tip)->poseToBone, newHdr->pBone(tip)->poseToBone) &&
+          same(bothHdr->pBone(child)->poseToBone, ConcatTransforms(childExpected, childBefore)) &&
+          ReadJiggleBones(both)[tip] == rule, "Save MDL did not combine both axes and the rule edit");
+}
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1) {
+        CheckYForward(argv[1]);
+        CheckBake(argv[1]);
+        return 0;
+    }
     const auto mdl = Fixture();
     const auto rules = ReadJiggleBones(mdl);
     Check(rules[0] && rules[0]->length == 5 && !rules[1] && !rules[2], "existing rule not read");

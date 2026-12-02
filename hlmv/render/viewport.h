@@ -40,6 +40,10 @@ struct ViewportSettings
     bool showTangents = false;
     bool eyeLook = false; // SFM hlmv's Enable Eye Look: eyes aim at the camera instead of straight ahead
     float eyeConvergence = 0.f; // SFM eyes_convergence: degrees added to the view target's convergence angle
+    bool eyeRestDirection = false;
+    std::optional<MdlEyeSettings> eyeEdits;
+    int gizmoEye = -1;
+    std::function<void()> reportEyeRotation;
     std::vector<int> bodygroups; // selected submodel per body part
     int skin = 0;                // skin family
     std::vector<MdlHitboxSet> hitboxSets; // Bones tab's editable copy of the model's sets
@@ -117,9 +121,9 @@ public:
     std::optional<int> exitCode() const; // probe check or fatal error without a settings callback
     bool drag(Drag mode, float dx, float dy);
     // Coordinates and deltas are fractions of the client size (top-left origin).
-    bool beginBoneRotation(float x, float y);
-    bool dragBoneRotation(float dx, float dy);
-    void endBoneRotation();
+    bool beginRotation(float x, float y);
+    bool dragRotation(float dx, float dy);
+    void endRotation();
     bool wheel(float angleDelta);
     // Yaw and pitch are radians, pan is in model units.
     void setCamera(float yaw, float pitch, float zoom, Vector pan);

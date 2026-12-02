@@ -156,7 +156,7 @@ MDLViewer::MDLViewer(QString shaderDirectory, bool check)
     d_MatSysWindow = new MatSysWindow(this);
     d_MatSysWindow->setAcceptDrops(true);
     d_MatSysWindow->installEventFilter(this);
-    d_cpl = new ControlPanel(this, m_settings);
+    d_cpl = new ControlPanel(this, m_settings, [this](std::string_view path) { return LoadModelFile(ToQt(path)); });
 
     auto settings = Settings();
     m_recentFiles = settings.value(QStringLiteral("recentFiles")).toStringList();

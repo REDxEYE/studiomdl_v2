@@ -76,8 +76,8 @@ void QtViewport::mousePressEvent(QMouseEvent *event)
     if (event->button() != Qt::LeftButton)
         return;
     if (event->modifiers() & Qt::ControlModifier)
-        m_renderer->endBoneRotation();
-    else if (m_renderer->beginBoneRotation(m_mouse.x() / width(), m_mouse.y() / height()))
+        m_renderer->endRotation();
+    else if (m_renderer->beginRotation(m_mouse.x() / width(), m_mouse.y() / height()))
         update();
 }
 
@@ -85,7 +85,7 @@ void QtViewport::mouseReleaseEvent(QMouseEvent *event)
 {
     if (event->button() == Qt::LeftButton)
     {
-        m_renderer->endBoneRotation();
+        m_renderer->endRotation();
         update();
     }
 }
@@ -97,7 +97,7 @@ void QtViewport::mouseMoveEvent(QMouseEvent *event)
     using Drag = ModelRenderer::Drag;
     if (event->buttons() & Qt::LeftButton)
     {
-        if (m_renderer->dragBoneRotation(delta.x() / width(), delta.y() / height()))
+        if (m_renderer->dragRotation(delta.x() / width(), delta.y() / height()))
         {
             update();
             return;

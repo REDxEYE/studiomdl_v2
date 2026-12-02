@@ -18,8 +18,10 @@ struct JigglePanel::State
     ViewportSettings *settings = nullptr;
     std::function<void()> redraw;
     std::function<void(std::string_view)> error;
+    std::function<bool(std::string_view)> reload;
     QcFormView::ListField list;
     QcFormView::CheckField enabled, highlight;
+    QcFormView::CheckField yForward;
     QcFormView::ButtonField revert, save;
     QcFormView::Text status;
     struct Field {
@@ -39,6 +41,7 @@ struct JigglePanel::State
     std::string filter;
     int bone = -1;
     bool highlighting = false;
+    bool reloadFailed = false;
 
     void Highlight()
     {
@@ -48,11 +51,19 @@ struct JigglePanel::State
         }
     }
 
+    bool PendingAxis(int index) const
+    {
+        return settings && settings->animation && settings->animation->JiggleUsesYForward(index);
+    }
+
     void Update()
     {
         rows.clear();
         std::vector<std::string> names;
+        int changed = 0;
         for (int i = 0; i < editor.Count(); ++i) {
+            const bool axis = PendingAxis(i);
+            changed += axis || editor.Edited(i);
             if (editor.RowMatches(i, filter)) {
                 rows.push_back(i);
                 names.push_back(editor.RowText(i));
@@ -66,15 +77,16 @@ struct JigglePanel::State
             Highlight();
             Fields();
         }
-        const int changed = editor.EditedCount();
-        revert.enable(bone >= 0 && editor.Edited(bone));
-        save.enable(changed != 0);
+        revert.enable(!reloadFailed && bone >= 0 && (editor.Edited(bone) || PendingAxis(bone)));
+        save.enable(!reloadFailed && changed != 0);
         save.label(changed ? std::format("Save MDL ({})", changed) : "Save MDL");
         auto text = editor.Path();
         if (settings && !settings->animation && !text.empty())
             text += "\nNo sequences loaded: edits are saved but not previewed";
         if (changed)
             text += std::format("\n{} unsaved bone(s)", changed);
+        if (reloadFailed)
+            text += "\nSaved to disk, but the model could not be refreshed. Reopen it before saving again.";
         status(text);
     }
 
@@ -85,6 +97,8 @@ struct JigglePanel::State
         enabled.set(current);
         enabled.enable(bone >= 0 && editor.State(bone) != JiggleState::OtherProcedural);
         highlight.enable(bone >= 0 || highlighting);
+        yForward.set(PendingAxis(bone));
+        yForward.enable(current && settings->animation && !reloadFailed);
         for (const auto &toggle : toggles) {
             toggle.control.set((rule.flags & toggle.flag) != 0);
             toggle.control.enable(current && (rule.flags & toggle.parent) == toggle.parent);
@@ -118,28 +132,45 @@ struct JigglePanel::State
 
     void Save()
     {
-        if (!editor.EditedCount())
-            return;
+        std::vector<int> bakeBones;
+        for (int i = 0; i < editor.Count(); ++i)
+            if (PendingAxis(i))
+                bakeBones.push_back(i);
+        const auto path = editor.Path();
+        std::vector<std::string> notes;
         try {
-            const auto notes = editor.Save();
-            Update();
-            auto text = editor.Path();
-            for (const auto &note : notes)
-                text += "\n" + note;
-            status(text);
+            notes = editor.Save(bakeBones);
         } catch (const std::exception &failure) {
             status(failure.what());
             error(std::string("The model was not saved:\n") + failure.what());
+            return;
         }
+        if (!bakeBones.empty()) {
+            const int selected = bone;
+            reloadFailed = !reload(path);
+            if (!reloadFailed && editor.Valid(selected))
+                bone = selected;
+            Highlight();
+        }
+        Update();
+        Fields();
+        auto text = path;
+        for (const auto &note : notes)
+            text += "\n" + note;
+        if (reloadFailed)
+            text += "\nSaved to disk, but the model could not be refreshed. Reopen it before saving again.";
+        status(text);
     }
 };
 
-JigglePanel::JigglePanel(QcFormView &view, std::function<void()> redraw, std::function<void(std::string_view)> error)
+JigglePanel::JigglePanel(QcFormView &view, std::function<void()> redraw, std::function<void(std::string_view)> error,
+                         std::function<bool(std::string_view)> reload)
     : m_state(std::make_unique<State>())
 {
     auto *s = m_state.get();
     s->redraw = std::move(redraw);
     s->error = std::move(error);
+    s->reload = std::move(reload);
     view.AddText({0, 0, 2}, "Filter bones:", "", [s](std::string_view text) {
         s->filter = text;
         s->Update();
@@ -165,29 +196,42 @@ JigglePanel::JigglePanel(QcFormView &view, std::function<void()> redraw, std::fu
         }
         s->Fields();
     });
-    s->revert = view.AddButton({0, 4}, "Revert", [s] {
+    s->revert = view.AddButton({0, 5}, "Revert", [s] {
         if (s->bone >= 0) {
-            s->Applied(s->editor.Revert(s->bone, s->settings->animation.get()));
+            auto *animation = s->settings->animation.get();
+            const auto failure = s->editor.Revert(s->bone, animation);
+            if (failure.empty() && animation)
+                animation->SetJiggleYForward(s->bone, false);
+            s->Applied(failure);
             s->Fields();
         }
     });
-    s->save = view.AddButton({0, 5}, "Save MDL", [s] { s->Save(); });
+    s->save = view.AddButton({0, 6}, "Save MDL", [s] { s->Save(); });
+    s->yForward = view.AddCheck({0, 4}, "Preview +Y forward", [s](bool on) {
+        if (s->settings && s->settings->animation) {
+            s->settings->animation->SetJiggleYForward(s->bone, on);
+            s->Fields();
+            s->Update();
+            s->redraw();
+        }
+    });
 
-    const auto toggle = [s](QcFormView &page, QcCell cell, const char *label, uint32_t flag, uint32_t parent = 0) {
+    const auto toggle = [s](QcFormView &page, QcCell cell, const char *label, uint32_t flag, uint32_t parent = 0,
+                            uint32_t rgb = 0) {
         auto check = page.AddCheck(cell, label, [s, flag](bool on) {
             s->Edit([&](Rule &rule) { SetJiggleFlag(rule, flag, on); });
             s->Fields();
-        });
+        }, rgb);
         s->toggles.push_back({std::move(check), flag, parent});
     };
     enum Range { Positive, Signed, Angle };
     const auto field = [s](QcFormView &page, int row, int col, const char *label, float Rule::*member,
-                           float step, uint32_t flags, Range range = Positive) {
+                           float step, uint32_t flags, Range range = Positive, uint32_t rgb = 0) {
         const float scale = range == Angle ? Degrees : 1.f;
         const float min = range == Angle ? -360.f : range == Signed ? -100000.f : 0.f;
         auto spin = page.AddNumber({row, col}, [s, member, scale](float value) {
             s->Edit([&](Rule &rule) { rule.*member = value / scale; });
-        }, label, min, range == Angle ? 360.f : 100000.f);
+        }, label, min, range == Angle ? 360.f : 100000.f, rgb);
         s->fields.push_back({std::move(spin), member, scale, step, flags});
     };
     const auto tip = [&](QcFormView &page, uint32_t mode) {
@@ -200,31 +244,32 @@ JigglePanel::JigglePanel(QcFormView &view, std::function<void()> redraw, std::fu
         };
         for (int i = 0; i < 2; ++i) {
             const auto &a = axes[i];
-            toggle(page, {1, i + 1}, a.name, a.flag, mode);
-            field(page, 2, i + 1, "Min (°):", a.min, 1, mode | a.flag, Angle);
-            field(page, 3, i + 1, "Max (°):", a.max, 1, mode | a.flag, Angle);
-            field(page, 4, i + 1, "Friction:", a.friction, .1f, mode | a.flag);
-            field(page, 5, i + 1, "Bounce:", a.bounce, .1f, mode | a.flag);
+            const auto rgb = QcAxisColors[i];
+            toggle(page, {1, i + 1}, a.name, a.flag, mode, rgb);
+            field(page, 2, i + 1, "Min (°):", a.min, 1, mode | a.flag, Angle, rgb);
+            field(page, 3, i + 1, "Max (°):", a.max, 1, mode | a.flag, Angle, rgb);
+            field(page, 4, i + 1, "Friction:", a.friction, .1f, mode | a.flag, Positive, rgb);
+            field(page, 5, i + 1, "Bounce:", a.bounce, .1f, mode | a.flag, Positive, rgb);
         }
         toggle(page, {4, 0}, "Angle constraint", Rule::AngleConstraint, mode);
         field(page, 5, 0, "Limit (°):", &Rule::angleLimit, 1, mode | Rule::AngleConstraint, Angle);
     };
 
-    constexpr QcCell book{1, 2, 4, 2};
+    constexpr QcCell book{1, 2, 5, 2};
     auto &flexible = view.AddPage(book, "Flexible");
     toggle(flexible, {0, 0, 4}, "Enable flexible tip", Rule::Flexible);
     flexible.AddLabel({1, 0})("Tip");
     flexible.AddLabel({1, 3})("Tip springs");
     tip(flexible, Rule::Flexible);
-    field(flexible, 2, 3, "Yaw stiffness:", &Rule::yawStiffness, 1, Rule::Flexible);
-    field(flexible, 3, 3, "Yaw damping:", &Rule::yawDamping, .1f, Rule::Flexible);
-    field(flexible, 4, 3, "Pitch stiffness:", &Rule::pitchStiffness, 1, Rule::Flexible);
-    field(flexible, 5, 3, "Pitch damping:", &Rule::pitchDamping, .1f, Rule::Flexible);
+    field(flexible, 2, 3, "Yaw stiffness:", &Rule::yawStiffness, 1, Rule::Flexible, Positive, QcAxisColors[0]);
+    field(flexible, 3, 3, "Yaw damping:", &Rule::yawDamping, .1f, Rule::Flexible, Positive, QcAxisColors[0]);
+    field(flexible, 4, 3, "Pitch stiffness:", &Rule::pitchStiffness, 1, Rule::Flexible, Positive, QcAxisColors[1]);
+    field(flexible, 5, 3, "Pitch damping:", &Rule::pitchDamping, .1f, Rule::Flexible, Positive, QcAxisColors[1]);
     s->lengthFlex = flexible.AddCheck({6, 3}, "Allow length flex", [s](bool on) {
         s->Edit([&](Rule &rule) { SetJiggleLengthFlex(rule, on); });
     });
-    field(flexible, 7, 3, "Along stiffness:", &Rule::alongStiffness, 1, Rule::Flexible);
-    field(flexible, 8, 3, "Along damping:", &Rule::alongDamping, .1f, Rule::Flexible);
+    field(flexible, 7, 3, "Along stiffness:", &Rule::alongStiffness, 1, Rule::Flexible, Positive, QcAxisColors[2]);
+    field(flexible, 8, 3, "Along damping:", &Rule::alongDamping, .1f, Rule::Flexible, Positive, QcAxisColors[2]);
 
     auto &rigid = view.AddPage(book, "Rigid");
     toggle(rigid, {0, 0, 3}, "Enable rigid tip", Rule::Rigid);
@@ -245,12 +290,13 @@ JigglePanel::JigglePanel(QcFormView &view, std::function<void()> redraw, std::fu
     };
     for (int i = 0; i < 3; ++i) {
         const auto &a = axes[i];
-        base.AddLabel({1, i + 1})(a.name);
-        field(base, 2, i + 1, "Min:", a.min, .5f, Rule::BaseSpring, Signed);
-        field(base, 3, i + 1, "Max:", a.max, .5f, Rule::BaseSpring, Signed);
-        field(base, 4, i + 1, "Friction:", a.friction, .1f, Rule::BaseSpring);
+        const auto rgb = QcAxisColors[i];
+        base.AddLabel({1, i + 1}, rgb)(a.name);
+        field(base, 2, i + 1, "Min:", a.min, .5f, Rule::BaseSpring, Signed, rgb);
+        field(base, 3, i + 1, "Max:", a.max, .5f, Rule::BaseSpring, Signed, rgb);
+        field(base, 4, i + 1, "Friction:", a.friction, .1f, Rule::BaseSpring, Positive, rgb);
     }
-    s->status = view.AddLabel({3, 0, 6});
+    s->status = view.AddLabel({3, 0, 7});
     s->Fields();
     s->Update();
 }
@@ -261,6 +307,7 @@ void JigglePanel::Load(std::string path, std::vector<std::string> bones, Viewpor
 {
     auto &s = *m_state;
     s.settings = settings;
+    s.reloadFailed = false;
     std::string failure;
     if (settings)
         failure = s.editor.Load(std::move(path), std::move(bones));
