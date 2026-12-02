@@ -27,8 +27,8 @@ socket (load, render settings, flex controllers, sequences and pose parameters, 
 framebuffer screenshots, and a state dump with attachment and eyeball frames); the protocol is described in
 `qt6/ipc_viewer.h`.
 
-Backend each item needs: **R** renderer (`render/viewport.cpp`), **A** animation/sequence
-playback, **M** model data (`render/mdl_mesh.cpp`), **P** physics (.phy), **S** sound, **C** compile.
+Backend each item needs: **R** renderer (`render/gl/viewport.cpp`), **A** animation/sequence
+playback, **M** model data (`mdl/mdl_mesh.cpp`), **P** physics (.phy), **S** sound, **C** compile.
 
 ## Menus (mdlviewer.cpp)
 

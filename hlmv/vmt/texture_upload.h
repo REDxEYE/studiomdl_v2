@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <string_view>
 
-#include "render_gl.h"
+#include "gl/render_gl.h"
 #include "render_math.h"
 
 // The PC VTF 7.0-7.5 file `bytes` (read from `path`, named in errors), showing animation frame `frame`

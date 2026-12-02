@@ -15,9 +15,9 @@
 #include <vector>
 
 #include "game_filesystem.h"
-#include "render_gl.h"
+#include "gl/render_gl.h"
 #include "render_math.h"
-#include "shader_api.h"
+#include "gl/shader_api.h"
 #include "vmt_patch.h"
 
 class KeyValues;

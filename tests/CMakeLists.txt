@@ -63,6 +63,14 @@ if (TARGET studiomdl_shared)
     add_subdirectory(api_c)
 endif ()
 
+if (TARGET hlmv_render)
+    foreach (test IN ITEMS render_math material_proxies vmt_patch mdl_jiggle)
+        add_executable(hlmv_${test}_test hlmv/${test}_test.cpp)
+        target_link_libraries(hlmv_${test}_test PRIVATE hlmv_render)
+        add_test(NAME hlmv_${test} COMMAND hlmv_${test}_test)
+    endforeach ()
+endif ()
+
 if (STUDIOMDL_SANITIZE)
     # The vendored libraries leak by design (process-lifetime singletons); report memory errors only
     set_tests_properties(clamp_split PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
