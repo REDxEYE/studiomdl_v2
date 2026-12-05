@@ -11,6 +11,10 @@ option(STUDIOMDL_BUILD_HLMV "Build the native Qt Half-Life Model Viewer (needs Q
 option(STUDIOMDL_BUILD_HLMV_WX "Build the experimental wxWidgets Half-Life Model Viewer" OFF)
 option(STUDIOMDL_BUILD_COMPILED_PREVIEW "Build the headless MDL preview library" ${PROJECT_IS_TOP_LEVEL})
 option(STUDIOMDL_BUILD_HEADLESS_VIEWER "Build the embeddable offscreen HLMV (studiomdl::headless_viewer; needs OpenGL headers and liblzma)" ${PROJECT_IS_TOP_LEVEL})
+if (STUDIOMDL_BUILD_HEADLESS_VIEWER AND NOT WIN32 AND NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$")
+    message(STATUS "Offscreen HLMV is not supported on ${CMAKE_SYSTEM_NAME}; skipping it")
+    set(STUDIOMDL_BUILD_HEADLESS_VIEWER OFF)
+endif ()
 
 # Variables set here (language standard, visibility, ...) are scoped to this directory: they don't leak into a parent
 # project that add_subdirectory()s us.
