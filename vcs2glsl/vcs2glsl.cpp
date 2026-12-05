@@ -15,6 +15,7 @@ int main(int argc, char **argv)
 {
     std::filesystem::path output;
     uint32_t samples = 0;
+    bool comboJson = false;
     std::optional<uint32_t> staticID, dynamicID;
     std::vector<std::filesystem::path> files;
     for (int i = 1; i < argc; ++i)
@@ -22,6 +23,8 @@ int main(int argc, char **argv)
         const std::string_view option = argv[i];
         if (option == "-o" && i + 1 < argc)
             output = argv[++i];
+        else if (option == "--combo-json")
+            comboJson = true;
         else if (option == "-n" || option == "-s" || option == "-d")
         {
             uint32_t value;
@@ -40,9 +43,11 @@ int main(int argc, char **argv)
         else
             files.emplace_back(argv[i]);
     }
-    if (files.empty() || (samples && staticID) || (dynamicID && (!staticID || !output.empty())))
+    if (files.empty() || (samples && staticID) || (dynamicID && (!staticID || !output.empty())) ||
+        (comboJson && (output.empty() || staticID || samples || dynamicID)))
     {
         std::println(stderr, "usage: vcs2glsl [-o <dir>] [-n <count> | -s <static ID>] <file.vcs>...\n"
+                             "       vcs2glsl --combo-json -o <dir> <file.vcs>...\n"
                              "       vcs2glsl -s <static ID> -d <dynamic ID> <file.vcs>... > shader.glsl");
         return 2;
     }
@@ -50,7 +55,7 @@ int main(int argc, char **argv)
     for (const auto &file : files)
     {
         if (!dynamicID)
-            ok &= togl::ExportVcsShaders(file, output, samples, staticID);
+            ok &= togl::ExportVcsShaders(file, output, samples, staticID, comboJson);
         else
             try
             {

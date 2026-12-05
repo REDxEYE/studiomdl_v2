@@ -83,10 +83,21 @@ struct ModelRenderer::Impl
     // Loads MDL texture `index`'s material with `edits` and the program it draws with; throws std::runtime_error.
     std::unique_ptr<Material> loadMaterial(size_t index, const MaterialEdits &edits)
     {
-        auto material = LoadMaterial(*m_shaders, m_modelPath, m_mesh.textures[index], m_mesh.materialPaths, m_textureCache, edits);
+        auto material = LoadMaterial(*m_shaders, m_modelPath, m_mesh.textures[index], m_mesh.materialPaths, m_textureCache, edits,
+                                     inlineVmt(index));
         if (hlmv_gl::glGetError() != GL_NO_ERROR)
             throw std::runtime_error(m_mesh.textures[index] + ": OpenGL texture upload failed");
         return material;
+    }
+
+    std::string_view inlineVmt(size_t index) const
+    {
+        return m_settings && index < m_settings->materialVmts.size() ? std::string_view(m_settings->materialVmts[index]) : std::string_view();
+    }
+
+    unsigned lightCount() const
+    {
+        return m_settings && m_settings->hostLighting ? m_settings->hostLighting->count : 1;
     }
 
     // The program drawing `material`: one per combo, the checker for materials without a shader. Throws
@@ -104,11 +115,12 @@ struct ModelRenderer::Impl
             }
             return m_checkerProgram;
         }
-        const auto existing = std::ranges::find_if(m_programs, [&](const auto &p) { return p->shader && p->program.combo == material.combo; });
+        const auto combo = m_shaders->LightCombo(material.combo, m_programLightCount);
+        const auto existing = std::ranges::find_if(m_programs, [&](const auto &p) { return p->shader && p->program.combo == combo; });
         if (existing != m_programs.end())
             return int(existing - m_programs.begin());
         auto program = std::make_unique<RenderProgram>();
-        initProgram(*program, material.shader, &material.combo);
+        initProgram(*program, material.shader, &combo);
         m_programs.push_back(std::move(program));
         return int(m_programs.size()) - 1;
     }
@@ -124,7 +136,8 @@ struct ModelRenderer::Impl
             m_materialClock = Clock::now();
     }
 
-    // Materials tab edits: rebuilds every material whose edits changed; a failed rebuild keeps the previous material.
+    // Materials tab edits and inline VMTs: rebuilds every material whose inputs changed; a failed rebuild keeps the
+    // previous material.
     void applyMaterialEdits()
     {
         static const MaterialEdits none;
@@ -132,13 +145,13 @@ struct ModelRenderer::Impl
         m_appliedEdits.resize(m_materials.size());
         for (size_t i = 0; i < m_materials.size(); ++i)
         {
-            const auto &wanted = i < edits.size() ? edits[i] : none;
+            auto wanted = std::pair{i < edits.size() ? edits[i] : none, std::string(inlineVmt(i))};
             if (!m_materials[i] || wanted == m_appliedEdits[i])
                 continue;
             m_appliedEdits[i] = wanted;
             try
             {
-                auto material = loadMaterial(i, wanted);
+                auto material = loadMaterial(i, wanted.first);
                 m_materialProgram[i] = programFor(*material);
                 m_materials[i] = std::move(material);
                 reportMaterial(i, {}, m_materials[i]->ignored);
@@ -148,6 +161,7 @@ struct ModelRenderer::Impl
                 reportMaterial(i, error.what());
             }
         }
+        m_cameraDirty = true; // a rebuilt material may use a new program without the camera rows
         collectAnimatedMaterials();
     }
 
@@ -200,7 +214,7 @@ struct ModelRenderer::Impl
         }
         m_vertices.release();
 
-        if (m_indexCount && !m_checker)
+        if (m_indexCount && !m_checker && !m_mesh.textures.empty())
         {
             try
             {
@@ -271,7 +285,13 @@ struct ModelRenderer::Impl
         try
         {
             m_materialProgram.assign(m_materials.size(), -1);
-            if (m_shaderDirectory.empty())
+            m_programLightCount = lightCount();
+            if (plain())
+            {
+                m_programs.push_back(std::make_unique<RenderProgram>());
+                initProgram(*m_programs.back(), nullptr, nullptr);
+            }
+            else if (m_shaderDirectory.empty())
             {
                 // Standalone probe: one program from the given GLSL files, driven by the materials' common shader.
                 const auto first = std::ranges::find_if(m_materials, [](const auto &m) { return m != nullptr; });
@@ -336,14 +356,31 @@ struct ModelRenderer::Impl
             // Independent of the VCS archive: even a failed shader pair can show the affected mesh.
             program.addShaderFromSourceCode(GlProgram::Vertex,
                 "#version 120\n"
-                "attribute vec4 v0; attribute vec2 v3; varying vec2 uv; uniform vec4 vc[12];\n"
-                "void main() { float w = dot(vc[11], v0); uv = v3;\n"
+                "attribute vec4 v0; attribute vec2 v3; attribute vec3 v1; varying vec2 uv; varying vec3 n,p;\n"
+                "uniform vec4 vc[12];\n"
+                "void main() { float w = dot(vc[11], v0); uv = v3; n = v1; p = v0.xyz;\n"
                 "gl_Position = vec4(dot(vc[8], v0), -dot(vc[9], v0), 2.0 * dot(vc[10], v0) - w, w); }\n");
-            program.addShaderFromSourceCode(GlProgram::Fragment,
-                "#version 120\n"
-                "varying vec2 uv;\n"
-                "void main() { vec2 cell = floor(uv * 2.0); float pink = mod(cell.x + cell.y, 2.0);\n"
-                "gl_FragColor = vec4(pink, 0.0, pink, 1.0); }\n");
+            if (plain())
+                // Untextured host mesh: 0.8 gray, written as sRGB like SFM's shaders.
+                program.addShaderFromSourceCode(GlProgram::Fragment,
+                    "#version 120\n"
+                    "varying vec3 n,p; uniform vec4 hlmvVectors[4], hlmvColors[4], hlmvAmbient; uniform int hlmvLightCount;\n"
+                    "void main() { vec3 c = hlmvAmbient.rgb, normal = normalize(n);\n"
+                    "for (int i = 0; i < hlmvLightCount; ++i) {\n"
+                    "  vec4 v = hlmvVectors[i], color = hlmvColors[i];\n"
+                    "  vec3 L = v.w != 0.0 ? -v.xyz : v.xyz - p;\n"
+                    "  float d2 = dot(L, L);\n"
+                    "  float diffuse = max(dot(normal, L) * inversesqrt(max(d2, 1e-8)), 0.0);\n"
+                    "  c += color.rgb * diffuse / (1.0 + color.w * d2);\n"
+                    "} c = clamp(c * 0.8, 0.0, 1.0);\n"
+                    "vec3 s = mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));\n"
+                    "gl_FragColor = vec4(s, 1.0); }\n");
+            else
+                program.addShaderFromSourceCode(GlProgram::Fragment,
+                    "#version 120\n"
+                    "varying vec2 uv;\n"
+                    "void main() { vec2 cell = floor(uv * 2.0); float pink = mod(cell.x + cell.y, 2.0);\n"
+                    "gl_FragColor = vec4(pink, 0.0, pink, 1.0); }\n");
         }
         else if (!combo)
         {
@@ -378,6 +415,8 @@ struct ModelRenderer::Impl
         {
             state.program.position = program.attributeLocation("v0");
             state.program.uv = program.attributeLocation("v3");
+            if (plain())
+                state.program.normal = program.attributeLocation("v1");
             program.release();
             return;
         }
@@ -609,6 +648,22 @@ struct ModelRenderer::Impl
         if (!m_cameraDirty || !m_indexCount || m_width <= 0 || m_height <= 0)
             return;
         m_cameraDirty = false;
+        if (m_hostCamera)
+        {
+            // OpenGL clip rows; the shaders rebuild GL depth as 2 * row2 - row3, so row2 is stored as (z + w) / 2.
+            const VMatrix clip = m_hostCamera->projection * m_hostCamera->view;
+            const Vector4D rows[] = {MatrixGetRowAsVector4D(clip, 0), -MatrixGetRowAsVector4D(clip, 1),
+                                     (MatrixGetRowAsVector4D(clip, 2) + MatrixGetRowAsVector4D(clip, 3)) * 0.5f,
+                                     MatrixGetRowAsVector4D(clip, 3)};
+            uploadClipRows(rows);
+            const auto &v = m_hostCamera->view;
+            // Rigid view: eye = -R^T t
+            m_eye = -Vector(v[0][0] * v[0][3] + v[1][0] * v[1][3] + v[2][0] * v[2][3],
+                            v[0][1] * v[0][3] + v[1][1] * v[1][3] + v[2][1] * v[2][3],
+                            v[0][2] * v[0][3] + v[1][2] * v[1][3] + v[2][2] * v[2][3]);
+            m_view = v.As3x4();
+            return;
+        }
         const auto radius = m_mesh.radius;
         const auto target = m_mesh.center + m_pan;
         // HLMV's PerspectiveX: the FOV spans the viewport width.
@@ -624,6 +679,12 @@ struct ModelRenderer::Impl
         // Translated SFM shaders already convert Source's Y and depth conventions to OpenGL.
         const Vector4D rows[] = {MatrixGetRowAsVector4D(m_mvp, 0), -MatrixGetRowAsVector4D(m_mvp, 1),
                                  MatrixGetRowAsVector4D(m_mvp, 2), MatrixGetRowAsVector4D(m_mvp, 3)};
+        uploadClipRows(rows);
+        m_eye = eye;
+    }
+
+    void uploadClipRows(const Vector4D (&rows)[4])
+    {
         for (const auto &slot : m_programs)
         {
             auto &program = slot->program.gl;
@@ -631,7 +692,6 @@ struct ModelRenderer::Impl
             program.setUniformValueArray("vc[8]", rows, 4); // shaderapi's model-view-projection rows
             program.release();
         }
-        m_eye = eye;
     }
 
     void drawScene(bool specular)
@@ -1050,26 +1110,10 @@ struct ModelRenderer::Impl
         const auto target = allRest ? Vector(0, 0, 0) : eyeViewTarget();
         for (size_t i = 0; i < eyeballs.size(); ++i)
         {
-            const auto &eyeball = eyeballs[i];
             const bool rest = allRest || (m_settings && size_t(m_settings->gizmoEye) == i);
-            const auto &bone = m_pose[eyeball.bone];
-            // HLMV's studiorender config: no eye shift, eyes move, no extra eye size.
-            const auto org = VectorTransform(eyeball.org, bone);
-            auto up = VectorRotate(eyeball.up, bone);
-            auto forward = (rest ? VectorRotate(eyeball.forward, bone) : target - org).Normalized();
-            auto right = CrossProduct(forward, up).Normalized();
-            if (!rest)
-                forward = (forward + (eyeball.zoffset + eyeball.zoffset) * right).Normalized(); // shift N degrees off the target
-            right = CrossProduct(forward, up).Normalized();
-            up = CrossProduct(right, forward).Normalized();
-            m_eyeForward[i] = forward;
-            float scale = 1.0f / eyeball.irisScale;
-            if (scale > 0)
-                scale = 1.0f / scale;
-            const auto u = right * -scale, v = up * -scale;
-            // $eyeorigin is the unshifted eyeball origin; $eyeup is mstudioeyeball_t::up as stored.
-            m_eyeStates[i] = {WithW(org, 0), WithW(eyeball.up, 0), WithW(u, -DotProduct(org, u) + 0.5f),
-                              WithW(v, -DotProduct(org, v) + 0.5f)};
+            const auto eye = PoseEyeball(eyeballs[i], m_pose[eyeballs[i].bone], rest ? std::nullopt : std::optional(target));
+            m_eyeForward[i] = eye.forward;
+            m_eyeStates[i] = {eye.origin, eye.up, eye.irisU, eye.irisV};
         }
     }
 
@@ -1080,7 +1124,50 @@ struct ModelRenderer::Impl
         if (std::isnormal(zoom))
             m_zoom = zoom;
         m_pan = pan;
+        m_hostCamera.reset();
         m_cameraDirty = true;
+    }
+
+    void setPose(std::span<const matrix3x4_t> boneToModel, bool jiggle)
+    {
+        if (!boneToModel.empty() && (boneToModel.size() != m_mesh.bones.size() ||
+            !std::ranges::all_of(boneToModel, [](const auto &m) { return m.IsValid(); })))
+            throw std::invalid_argument("expected a finite bone-to-model matrix for every bone");
+        const bool simulate = jiggle && !boneToModel.empty();
+        if (simulate)
+        {
+            if (!m_settings || !m_settings->animation || m_settings->animation->BoneCount() != int(boneToModel.size()))
+                throw std::invalid_argument("host jiggle needs an animated model with matching bones");
+            for (const auto &m : boneToModel)
+            {
+                VMatrix inverse;
+                if (!VMatrix(m).InverseGeneral(inverse))
+                    throw std::invalid_argument("host jiggle needs invertible bone transforms");
+            }
+        }
+        if (simulate != !m_jiggleInput.empty())
+            m_settings->animation->ResetJiggleSimulation();
+        m_hostPose = !boneToModel.empty();
+        if (simulate)
+        {
+            m_jiggleInput.assign(boneToModel.begin(), boneToModel.end());
+            stepHostJiggle();
+        }
+        else
+        {
+            m_jiggleInput.clear();
+            if (m_hostPose)
+                m_pose.assign(boneToModel.begin(), boneToModel.end());
+        }
+        m_geometryDirty = true;
+    }
+
+    void stepHostJiggle()
+    {
+        if (m_jiggleInput.empty())
+            return;
+        m_settings->animation->JiggleHostPose(m_jiggleInput, m_pose);
+        m_geometryDirty = true;
     }
 
     ViewportInspection::Camera camera() const { return {m_yaw, m_pitch, m_zoom, m_fov, m_pan, m_eye, m_mesh.center + m_pan}; }
@@ -1146,14 +1233,41 @@ struct ModelRenderer::Impl
         program.bind();
         FrameState frame;
         frame.camera = m_eye;
-        frame.lightDirection = m_lightDirection;
         frame.center = m_mesh.center;
         frame.specular = specular;
-        if (m_settings)
+        ViewerLight defaultLight{m_lightDirection, {1, 1, 1}, 0, true};
+        if (m_settings && m_settings->hostLighting)
         {
-            // HLMV's Options → Light/Ambient Color: one directional light plus a uniform ambient cube.
-            frame.light = {float(m_settings->light.redF()), float(m_settings->light.greenF()), float(m_settings->light.blueF()), 1};
-            frame.ambient = {float(m_settings->ambient.redF()), float(m_settings->ambient.greenF()), float(m_settings->ambient.blueF()), 1};
+            const auto &lighting = *m_settings->hostLighting;
+            frame.lights = std::span(lighting.lights).first(lighting.count);
+            frame.ambient = WithW(lighting.ambient, 1);
+        }
+        else
+        {
+            frame.lights = std::span(&defaultLight, 1);
+            if (m_settings)
+            {
+                defaultLight.color = {m_settings->light.redF(), m_settings->light.greenF(), m_settings->light.blueF()};
+                frame.ambient = {m_settings->ambient.redF(), m_settings->ambient.greenF(), m_settings->ambient.blueF(), 1};
+            }
+        }
+        if (!state.shader && plain())
+        {
+            std::array<Vector4D, MaxViewerLights> vectors, colors;
+            for (size_t i = 0; i < frame.lights.size(); ++i)
+            {
+                const auto &light = frame.lights[i];
+                vectors[i] = WithW(light.vector, float(light.directional));
+                colors[i] = WithW(light.color, light.directional ? 0.f : light.quadratic);
+            }
+            const int count = int(frame.lights.size());
+            program.setUniformValue("hlmvLightCount", count);
+            if (count)
+            {
+                program.setUniformValueArray("hlmvVectors", vectors.data(), count);
+                program.setUniformValueArray("hlmvColors", colors.data(), count);
+            }
+            program.setUniformValue("hlmvAmbient", frame.ambient);
         }
         // studiorender's R_MouthSetupVertexShader, mouth 0: forward rotated by its bone and negated, flex weight clamped.
         if (!m_mesh.mouths.empty())
@@ -1277,7 +1391,7 @@ struct ModelRenderer::Impl
     void updateGeometry()
     {
         applyFlexes();
-        if (m_settings && m_settings->animation && !m_mesh.weights.empty() &&
+        if (m_settings && m_settings->animation && !m_hostPose && !m_mesh.weights.empty() &&
             m_settings->animation->BoneCount() == int(m_mesh.bones.size()))
         {
             m_settings->animation->SetUpBones(m_pose, m_view);
@@ -1320,6 +1434,24 @@ struct ModelRenderer::Impl
         if (m_settings && m_settings->fov != m_fov)
         {
             m_fov = m_settings->fov;
+            m_cameraDirty = true;
+        }
+        if (!m_shaderDirectory.empty() && m_programLightCount != lightCount())
+        {
+            auto programs = m_materialProgram;
+            const auto previous = std::exchange(m_programLightCount, lightCount());
+            try
+            {
+                for (size_t i = 0; i < m_materials.size(); ++i)
+                    if (m_materials[i])
+                        programs[i] = programFor(*m_materials[i]);
+            }
+            catch (...)
+            {
+                m_programLightCount = previous;
+                throw;
+            }
+            m_materialProgram.swap(programs);
             m_cameraDirty = true;
         }
         if (m_settings && !m_shaderDirectory.empty() && m_materialRevision != m_settings->materialRevision)
@@ -1476,6 +1608,11 @@ struct ModelRenderer::Impl
     bool m_checker;
     ViewportSettings *m_settings;
     bool m_ready = false;
+    struct HostCamera { VMatrix view, projection; };
+    std::optional<HostCamera> m_hostCamera;
+    bool m_hostPose = false;
+    std::vector<matrix3x4_t> m_jiggleInput;
+    bool plain() const { return m_indexCount && m_mesh.textures.empty() && m_vertexPath.empty(); }
     bool m_vertexLit = false;
     bool m_phong = false;
     bool m_cameraDirty = true;
@@ -1493,6 +1630,7 @@ struct ModelRenderer::Impl
     GLsizei m_indexCount = 0;
     std::vector<std::unique_ptr<RenderProgram>> m_programs;
     std::vector<int> m_materialProgram; // program index per MDL texture
+    unsigned m_programLightCount = 1;
     int m_checkerProgram = -1;
     GlBuffer m_vertices;
     std::unique_ptr<HardwareFlex> m_hardwareFlex;
@@ -1504,7 +1642,7 @@ struct ModelRenderer::Impl
     TextureCache m_textureCache; // VTF uploads shared by m_materials, kept across Materials tab rebuilds
     std::vector<Material *> m_animatedMaterials; // owned by m_materials
     std::optional<Clock::time_point> m_materialClock;
-    std::vector<MaterialEdits> m_appliedEdits; // per MDL texture, what m_materials were built with
+    std::vector<std::pair<MaterialEdits, std::string>> m_appliedEdits; // per MDL texture: edits, inline VMT built with
     int m_materialRevision = 0;                // ViewportSettings::materialRevision applied
 };
 ModelRenderer::ModelRenderer(Options options, MdlMesh mesh, ViewportSettings *settings)
@@ -1562,6 +1700,13 @@ bool ModelRenderer::dragRotation(float dx, float dy) { return d->dragRotation(dx
 void ModelRenderer::endRotation() { d->endRotation(); }
 bool ModelRenderer::wheel(float delta) { return d->wheel(delta); }
 void ModelRenderer::setCamera(float yaw, float pitch, float zoom, Vector pan) { d->setCamera(yaw, pitch, zoom, pan); }
+void ModelRenderer::setViewProjection(const VMatrix &view, const VMatrix &projection)
+{
+    d->m_hostCamera = Impl::HostCamera{view, projection};
+    d->m_cameraDirty = true;
+}
+void ModelRenderer::setPose(std::span<const matrix3x4_t> boneToModel, bool jiggle) { d->setPose(boneToModel, jiggle); }
+void ModelRenderer::stepHostJiggle() { d->stepHostJiggle(); }
 ViewportInspection::Camera ModelRenderer::camera() const { return d->camera(); }
 ViewportInspection ModelRenderer::inspect() const { return d->inspect(); }
 void ModelRenderer::boneLabels(const std::function<void(float, float, std::string_view)> &draw) const { d->boneLabels(draw); }

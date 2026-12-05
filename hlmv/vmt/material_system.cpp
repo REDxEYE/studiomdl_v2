@@ -15,9 +15,9 @@
 #include "tier1/keyvalues.h"
 #include "tier1_v2/string_utils.hpp"
 #include "vmt_patch.h"
+#include "tier1_v2/path_utils.hpp"
 
-// tier0's command-line parser uses the compiler diagnostic hook even in standalone tools.
-[[noreturn]] void MdlErrorV(std::string_view fmt, std::format_args args) { ErrorV(fmt, args); }
+#include <filesystem>
 
 MaterialParams::MaterialParams(std::string vmtPath, KeyValues &kv, const GameFileSystem &files, TextureCache &textures)
     : m_path(std::move(vmtPath)), m_kv(kv), m_files(files), m_cache(textures)
@@ -302,6 +302,32 @@ std::string FindVmt(const GameFileSystem &files, std::string_view modelPath, std
     ThrowAssetError(modelPath, std::format("could not find loose VMT for {} in {}", material, dirs));
 }
 
+// The VMT a material reads and its text. An inline `vmtText` replaces the file: at the material's file when one exists,
+// else where its first search path puts it in the model's mod (so saving creates the VMT an MDL would load).
+std::pair<std::string, std::string> MaterialFile(const GameFileSystem &files, std::string_view modelPath, std::string_view material,
+                                                 const std::vector<std::string> &searchPaths, std::string_view vmtText)
+{
+    if (vmtText.empty())
+    {
+        auto vmt = FindVmt(files, modelPath, material, searchPaths);
+        auto text = ReadAssetFile(vmt, 1024 * 1024);
+        return {std::move(vmt), std::move(text)};
+    }
+    try
+    {
+        return {FindVmt(files, modelPath, material, searchPaths), std::string(vmtText)};
+    }
+    catch (const std::runtime_error &)
+    {
+    }
+    auto mod = vstd::paths::to_fs(modelPath).parent_path();
+    while (mod.has_relative_path() && !vstd::iequals(vstd::paths::to_utf8(mod.filename()), "models"))
+        mod = mod.parent_path();
+    const auto dir = searchPaths.empty() ? std::string() : searchPaths.front();
+    const auto path = mod.parent_path() / "materials" / vstd::paths::to_fs(dir) / vstd::paths::to_fs(std::string(material) + ".vmt");
+    return {vstd::paths::to_utf8(path.lexically_normal()), std::string(vmtText)};
+}
+
 // The parameters the shader sees: `text` (the VMT at `vmt`) after patch includes and the fallback block.
 void ReadVmt(KeyValues &kv, const GameFileSystem &files, const std::string &vmt, const std::string &text)
 {
@@ -327,13 +353,15 @@ std::map<std::string, std::string> RootValues(KeyValues &kv)
 }
 } // namespace
 
-MaterialSource ReadMaterialSource(std::string_view modelPath, std::string_view material, const std::vector<std::string> &searchPaths)
+MaterialSource ReadMaterialSource(std::string_view modelPath, std::string_view material, const std::vector<std::string> &searchPaths,
+                                  std::string_view vmtText)
 {
     const auto files = GameFileSystem::ForModel(modelPath);
     MaterialSource source;
-    source.vmt = FindVmt(files, modelPath, material, searchPaths);
+    auto [vmt, text] = MaterialFile(files, modelPath, material, searchPaths, vmtText);
+    source.vmt = std::move(vmt);
     KeyValues kv("material");
-    ReadVmt(kv, files, source.vmt, ReadAssetFile(source.vmt, 1024 * 1024));
+    ReadVmt(kv, files, source.vmt, text);
     source.shader = std::string(kv.GetName());
     std::set<std::string> seen;
     for (auto *value = kv.GetFirstValue(); value; value = value->GetNextValue())
@@ -342,11 +370,11 @@ MaterialSource ReadMaterialSource(std::string_view modelPath, std::string_view m
     return source;
 }
 
-void SaveMaterialEdits(std::string_view modelPath, std::string_view vmtView, const MaterialEdits &edits)
+void SaveMaterialEdits(std::string_view modelPath, std::string_view vmtView, const MaterialEdits &edits, std::string_view vmtText)
 {
     const std::string vmt(vmtView);
     const auto files = GameFileSystem::ForModel(modelPath);
-    const auto text = ReadAssetFile(vmt, 1024 * 1024);
+    const auto text = vmtText.empty() ? ReadAssetFile(vmt, 1024 * 1024) : std::string(vmtText);
     KeyValues before("material");
     ReadVmt(before, files, vmt, text);
     auto expected = RootValues(before);
@@ -375,16 +403,22 @@ void SaveMaterialEdits(std::string_view modelPath, std::string_view vmtView, con
                 ThrowAssetError(vmt, std::format("{} is set elsewhere (an included VMT or a fallback block); edit it there", key));
         ThrowAssetError(vmt, "edits would change other parameters; not written");
     }
+    if (!vmtText.empty())
+    {
+        std::error_code error;
+        std::filesystem::create_directories(vstd::paths::to_fs(vmt).parent_path(), error);
+    }
     WriteAssetFile(vmt, patched);
 }
 
 std::unique_ptr<Material> LoadMaterial(const ShaderSet &shaders, std::string_view modelPath, std::string_view material,
-                                       const std::vector<std::string> &searchPaths, TextureCache &textures, const MaterialEdits &edits)
+                                       const std::vector<std::string> &searchPaths, TextureCache &textures, const MaterialEdits &edits,
+                                       std::string_view vmtText)
 {
     const auto files = GameFileSystem::ForModel(modelPath);
-    const auto vmt = FindVmt(files, modelPath, material, searchPaths);
+    const auto [vmt, text] = MaterialFile(files, modelPath, material, searchPaths, vmtText);
     KeyValues kv("material");
-    ReadVmt(kv, files, vmt, ReadAssetFile(vmt, 1024 * 1024));
+    ReadVmt(kv, files, vmt, text);
     for (const auto &[key, value] : edits)
     {
         if (value)

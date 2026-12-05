@@ -64,7 +64,10 @@ struct ViewportSettings
     int flexRevision = 0;       // bump after changing flexRaw
     // Materials tab: VMT parameter edits per MDL texture, rebuilt into the viewport's materials when the revision changes.
     std::vector<MaterialEdits> materialEdits;
+    // Per MDL texture: an inline VMT replacing the game's file (empty: the file); rebuilt with the same revision.
+    std::vector<std::string> materialVmts;
     int materialRevision = 0;
+    std::optional<ViewerLighting> hostLighting;
     // After each (re)build of MDL texture `index`'s material: its load error, or the VMT parameters its shader ignores.
     std::function<void(int index, std::string_view error, const std::vector<std::string> &ignored)> reportMaterial;
 };
@@ -100,6 +103,7 @@ struct ViewportInspection
 // Owns the model and GPU resources, not the window or context. The host makes a desktop
 // compatibility context current for initialize, render, readPixels and destruction.
 // The host binds the target framebuffer and sets its pixel viewport before render.
+// A mesh without textures (MdlMesh::textures empty) draws with a built-in lit gray shader, no SFM shaders needed.
 class ModelRenderer
 {
 public:
@@ -128,6 +132,12 @@ public:
     // Yaw and pitch are radians, pan is in model units.
     void setCamera(float yaw, float pitch, float zoom, Vector pan);
     ViewportInspection::Camera camera() const;
+    // Host camera, replacing the orbit camera until the next setCamera: OpenGL-convention view (model to eye) and
+    // projection (clip depth -1..1) matrices in model units.
+    void setViewProjection(const VMatrix &view, const VMatrix &projection);
+    // Bone-to-model override; empty returns to animation. With jiggle, advance the animation clock and call stepHostJiggle.
+    void setPose(std::span<const matrix3x4_t> boneToModel, bool jiggle = false);
+    void stepHostJiggle();
     ViewportInspection inspect() const;
     void boneLabels(const std::function<void(float, float, std::string_view)> &draw) const;
 

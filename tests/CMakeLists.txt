@@ -67,6 +67,9 @@ if (TARGET hlmv_render)
     foreach (test IN ITEMS render_math material_proxies vmt_patch mdl_jiggle mdl_eyes)
         add_executable(hlmv_${test}_test hlmv/${test}_test.cpp)
         target_link_libraries(hlmv_${test}_test PRIVATE hlmv_render)
+        if (NOT test STREQUAL "mdl_jiggle") # defines its own MdlErrorV
+            target_sources(hlmv_${test}_test PRIVATE ${PROJECT_SOURCE_DIR}/hlmv/standalone_hooks.cpp)
+        endif ()
         add_test(NAME hlmv_${test} COMMAND hlmv_${test}_test)
     endforeach ()
     if (TARGET studiomdl_v2)
@@ -77,6 +80,14 @@ if (TARGET hlmv_render)
                 -DGAME=${CMAKE_CURRENT_BINARY_DIR}/hlmv_jiggle_game
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/hlmv/jiggle_axis.cmake)
     endif ()
+endif ()
+
+# Needs an EGL/WGL capable driver; exits 77 (skipped) without one.
+if (TARGET hlmv_headless)
+    add_executable(hlmv_headless_test hlmv/headless_test.cpp ${PROJECT_SOURCE_DIR}/hlmv/standalone_hooks.cpp)
+    target_link_libraries(hlmv_headless_test PRIVATE hlmv_headless)
+    add_test(NAME hlmv_headless COMMAND hlmv_headless_test)
+    set_tests_properties(hlmv_headless PROPERTIES SKIP_RETURN_CODE 77)
 endif ()
 
 if (STUDIOMDL_SANITIZE)

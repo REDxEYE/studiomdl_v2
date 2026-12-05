@@ -13,7 +13,7 @@ namespace
 }
 
 // SM1 opcodes do not carry a length. Only the subset the legacy GLSL emitter can lower is needed.
-size_t Sm1Operands(D3DSHADER_INSTRUCTION_OPCODE_TYPE op, size_t offset)
+size_t Sm1Operands(D3DSHADER_INSTRUCTION_OPCODE_TYPE op, size_t offset, const ShaderAst &shader)
 {
 	switch (op)
 	{
@@ -28,6 +28,10 @@ size_t Sm1Operands(D3DSHADER_INSTRUCTION_OPCODE_TYPE op, size_t offset)
 	case D3DSIO_SINCOS: return 4;
 	case D3DSIO_DEF: return 5;
 	case D3DSIO_TEXKILL: return 1;
+	case D3DSIO_TEX:
+		if (shader.stage == ShaderStage::Pixel && shader.minor == 4)
+			return 2;
+		[[fallthrough]];
 	default: Invalid(offset, "unsupported shader model 1 opcode");
 	}
 }
@@ -81,7 +85,7 @@ ShaderAst DecodeShader(std::span<const uint32_t> code)
 		if (op != D3DSIO_COMMENT && (control & 0x50000000u))
 			Invalid(offset, "predicated or co-issued instructions are not supported");
 		const size_t operands = op == D3DSIO_COMMENT ? (control >> 16) & 0x7fff :
-		                        major == 1 ? Sm1Operands(op, offset) :
+		                        major == 1 ? Sm1Operands(op, offset, shader) :
 		                        (control & D3DSI_INSTLENGTH_MASK) >> D3DSI_INSTLENGTH_SHIFT;
 		if (operands >= code.size() - offset)
 			Invalid(offset, "truncated shader instruction");

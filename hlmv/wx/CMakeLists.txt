@@ -7,7 +7,7 @@ foreach (component IN ITEMS core base gl)
     endif ()
 endforeach ()
 
-add_executable(hlmv_wx WIN32 main.cpp)
+add_executable(hlmv_wx WIN32 main.cpp ../standalone_hooks.cpp)
 set_target_properties(hlmv_wx PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/..")
 target_link_libraries(hlmv_wx PRIVATE hlmv_gui OpenGL::GL wx::gl wx::core wx::base)
 

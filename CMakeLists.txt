@@ -9,6 +9,8 @@ option(STUDIOMDL_BUILD_CLI "Build the studiomdl_v2 and dmxconvert executables" $
 option(STUDIOMDL_BUILD_SFM_GL_PROBE "Build the Qt/OpenGL SFM shader probe (needs Qt 6 and liblzma)" ${PROJECT_IS_TOP_LEVEL})
 option(STUDIOMDL_BUILD_HLMV "Build the native Qt Half-Life Model Viewer (needs Qt 6 and liblzma)" ${PROJECT_IS_TOP_LEVEL})
 option(STUDIOMDL_BUILD_HLMV_WX "Build the experimental wxWidgets Half-Life Model Viewer" OFF)
+option(STUDIOMDL_BUILD_COMPILED_PREVIEW "Build the headless MDL preview library" ${PROJECT_IS_TOP_LEVEL})
+option(STUDIOMDL_BUILD_HEADLESS_VIEWER "Build the embeddable offscreen HLMV (studiomdl::headless_viewer; needs OpenGL headers and liblzma)" ${PROJECT_IS_TOP_LEVEL})
 
 # Variables set here (language standard, visibility, ...) are scoped to this directory: they don't leak into a parent
 # project that add_subdirectory()s us.
@@ -115,7 +117,8 @@ add_subdirectory(studiomdl)
 add_subdirectory(api)
 
 # dmxconvert and the studiomdl_v2 executable (studiomdl/CMakeLists.txt) are the command line tools
-if (STUDIOMDL_BUILD_CLI OR STUDIOMDL_BUILD_HLMV OR STUDIOMDL_BUILD_HLMV_WX OR STUDIOMDL_BUILD_SFM_GL_PROBE)
+if (STUDIOMDL_BUILD_CLI OR STUDIOMDL_BUILD_HLMV OR STUDIOMDL_BUILD_HLMV_WX OR STUDIOMDL_BUILD_SFM_GL_PROBE
+    OR STUDIOMDL_BUILD_COMPILED_PREVIEW OR STUDIOMDL_BUILD_HEADLESS_VIEWER)
     find_package(LibLZMA)
     if (LibLZMA_FOUND)
         add_subdirectory(libs/togl)
@@ -171,7 +174,12 @@ if (STUDIOMDL_BUILD_TESTS)
     endif ()
 endif ()
 
-if (STUDIOMDL_BUILD_SFM_GL_PROBE OR STUDIOMDL_BUILD_HLMV OR STUDIOMDL_BUILD_HLMV_WX OR STUDIOMDL_BUILD_TESTS)
+if (STUDIOMDL_BUILD_COMPILED_PREVIEW)
+    add_subdirectory(hlmv/mdl)
+endif ()
+
+if (STUDIOMDL_BUILD_SFM_GL_PROBE OR STUDIOMDL_BUILD_HLMV OR STUDIOMDL_BUILD_HLMV_WX OR STUDIOMDL_BUILD_TESTS
+    OR STUDIOMDL_BUILD_HEADLESS_VIEWER)
     find_package(OpenGL QUIET)
     if (OpenGL_FOUND AND TARGET togl_translator)
         add_subdirectory(hlmv)

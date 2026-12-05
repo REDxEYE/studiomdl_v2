@@ -13,6 +13,7 @@
 #include "game_filesystem.h"
 
 #include "studio.h"
+#include "studiohdr_host.h"
 #include "bone_accessor.h"
 #include "studiomdl/bone_setup.h"
 #include "tier1/keyvalues.h"
@@ -45,7 +46,8 @@ namespace {
         std::vector<std::unique_ptr<HostModel> > models;
     };
 
-    std::unordered_map<const studiohdr_t*, HostModel*> g_hostModels;
+    // Each animation and its includes belong to the evaluating viewer thread.
+    thread_local std::unordered_map<const studiohdr_t*, HostModel*> g_hostModels;
 
     std::string Str(const char* s) { return s ? s : ""; }
 
@@ -97,21 +99,17 @@ namespace {
         set.models.push_back(std::move(host));
         return *set.models.back();
     }
-} // namespace
 
-// Host side of the engine's studiohdr_t <-> mdlcache link (engine: datacache/mdlcache.cpp).
-virtualmodel_t* studiohdr_t::GetVirtualModel() const {
-    const auto host = g_hostModels.find(this);
+// Host side of the engine's studiohdr_t <-> mdlcache link (engine: datacache/mdlcache.cpp), installed by
+// StudioAnimation; headers the viewer did not load get null/0, like studiomdl's compile without a host.
+virtualmodel_t* HostVirtualModel(const studiohdr_t *hdr) {
+    const auto host = g_hostModels.find(hdr);
     return host == g_hostModels.end() ? nullptr : host->second->vmodel.get();
 }
 
-const studiohdr_t* virtualgroup_t::GetStudioHdr() const {
-    return static_cast<const studiohdr_t*>(cache);
-}
-
 // $includemodel names are relative to the game folder ("models/player/anims.mdl").
-const studiohdr_t* studiohdr_t::FindModel(void** cache, char const* modelname) const {
-    const auto host = g_hostModels.find(this);
+const studiohdr_t* HostFindModel(const studiohdr_t *hdr, void** cache, char const* modelname) {
+    const auto host = g_hostModels.find(hdr);
     if (host == g_hostModels.end())
         return nullptr;
     auto &set = *host->second->set;
@@ -129,23 +127,19 @@ const studiohdr_t* studiohdr_t::FindModel(void** cache, char const* modelname) c
     }
 }
 
-uint8_t* studiohdr_t::GetAnimBlock(int i, bool) const {
-    const auto host = g_hostModels.find(this);
-    if (host == g_hostModels.end() || i <= 0 || i >= numanimblocks)
+uint8_t* HostAnimBlock(const studiohdr_t *hdr, int i) {
+    const auto host = g_hostModels.find(hdr);
+    if (host == g_hostModels.end() || i <= 0 || i >= hdr->numanimblocks)
         return nullptr;
-    const auto* block = pAnimBlock(i);
+    const auto* block = hdr->pAnimBlock(i);
     auto &ani = host->second->ani;
     if (block->datastart < 0 || block->dataend < block->datastart || block->dataend > ani.size())
         return nullptr;
     return reinterpret_cast<uint8_t*>(ani.data()) + block->datastart;
 }
 
-bool studiohdr_t::hasAnimBlockBeenPreloaded(int) const {
-    return true; // the whole .ani file is loaded with the model
-}
-
-int studiohdr_t::GetAutoplayList(unsigned short** pOut) const {
-    const auto host = g_hostModels.find(this);
+int HostAutoplayList(const studiohdr_t *hdr, unsigned short** pOut) {
+    const auto host = g_hostModels.find(hdr);
     if (host == g_hostModels.end())
         return 0;
     // mdlcache: a virtual model's merged list, else the model's own autoplay sequences
@@ -158,6 +152,9 @@ int studiohdr_t::GetAutoplayList(unsigned short** pOut) const {
         *pOut = host->second->autoplay.data();
     return int(host->second->autoplay.size());
 }
+
+constexpr StudioHdrHost g_studioHdrHost{HostVirtualModel, HostFindModel, HostAnimBlock, HostAutoplayList};
+} // namespace
 
 struct alignas(16) StudioAnimation::Impl {
     struct Layer {
@@ -200,6 +197,35 @@ struct alignas(16) StudioAnimation::Impl {
         jiggleTime[bone] = -1;
     }
 
+    void SolveJiggle(int bone, const mstudiobone_t &rule, const matrix3x4_t &goal, const matrix3x4_t &space,
+                     std::optional<matrix3x4_t> &inverseSpace) {
+        if (realtime != jiggleTime[bone]) {
+            if (!inverseSpace)
+                inverseSpace = InverseAffine(space);
+            matrix3x4a_t goalInSpace, result, inverseGoal;
+            ConcatTransforms(space, goal, goalInSpace);
+            const bool yForward = jiggleUsesY.test(bone);
+            if (yForward)
+                for (int row = 0; row < 3; ++row) {
+                    std::swap(goalInSpace[row][1], goalInSpace[row][2]);
+                    goalInSpace[row][1] = -goalInSpace[row][1];
+                }
+            result = goalInSpace;
+            jiggle.BuildJiggleTransformations(bone, realtime, static_cast<const mstudiojigglebone_t*>(rule.pProcedure()),
+                                              goalInSpace, result, false);
+            if (yForward)
+                for (int row = 0; row < 3; ++row) {
+                    std::swap(result[row][1], result[row][2]);
+                    result[row][2] = -result[row][2];
+                }
+            jiggleTime[bone] = realtime;
+            const auto jiggled = ConcatTransforms(*inverseSpace, result);
+            MatrixInvert(goal, inverseGoal);
+            ConcatTransforms(inverseGoal, jiggled, jiggleOffset[bone]);
+        }
+        ConcatTransforms(goal, jiggleOffset[bone], boneToWorld[bone]);
+    }
+
     ~Impl() {
         for (const auto &model: hosts.models)
             g_hostModels.erase(model->hdr());
@@ -234,7 +260,8 @@ struct alignas(16) StudioAnimation::Impl {
     }
 };
 
-StudioAnimation::StudioAnimation(const std::string_view mdlPath) : d((InitHlmvMath(), std::make_unique<Impl>())) {
+StudioAnimation::StudioAnimation(const std::string_view mdlPath)
+    : d((InitHlmvMath(), SetStudioHdrHost(&g_studioHdrHost), std::make_unique<Impl>())) {
     const auto absolute = AbsolutePath(mdlPath);
     auto lowered = absolute;
     vstd::make_lower_ascii(lowered); // same byte offsets as `absolute`
@@ -590,34 +617,7 @@ void StudioAnimation::SetUpBones(std::vector<matrix3x4_t> &boneToModel, const ma
                 goalMX = bonematrix;
             else
                 ConcatTransforms(d->boneToWorld[pbones[i].parent], bonematrix, goalMX);
-            if (d->realtime != d->jiggleTime[i]) {
-                const auto* jiggleInfo = static_cast<const mstudiojigglebone_t*>(pbones[i].pProcedure());
-                if (!toModel)
-                    toModel = InverseAffine(modelToView);
-                matrix3x4a_t goalView, jiggledView, jiggled, goalInverse;
-                ConcatTransforms(modelToView, goalMX, goalView);
-                const bool yForward = d->jiggleUsesY.test(i);
-                // Rotate the solver basis around local X: columns (X, -Z, Y).
-                // Undo it on the result before descendants, attachments and skinning consume the pose.
-                if (yForward)
-                    for (int row = 0; row < 3; ++row) {
-                        std::swap(goalView[row][1], goalView[row][2]);
-                        goalView[row][1] = -goalView[row][1];
-                    }
-                jiggledView = goalView;
-                d->jiggle.BuildJiggleTransformations(i, d->realtime, jiggleInfo, goalView, jiggledView, false);
-                if (yForward)
-                    for (int row = 0; row < 3; ++row) {
-                        std::swap(jiggledView[row][1], jiggledView[row][2]);
-                        jiggledView[row][2] = -jiggledView[row][2];
-                    }
-                d->jiggleTime[i] = d->realtime;
-                ConcatTransforms(*toModel, jiggledView, jiggled);
-                MatrixInvert(goalMX, goalInverse);
-                ConcatTransforms(goalInverse, jiggled, d->jiggleOffset[i]);
-            }
-            // Between steps (camera drags, frame scrubbing while paused) keep the last offset on the current goal.
-            ConcatTransforms(goalMX, d->jiggleOffset[i], d->boneToWorld[i]);
+            d->SolveJiggle(i, pbones[i], goalMX, modelToView, toModel);
         }
         else if (pbones[i].parent == -1)
             d->boneToWorld[i] = bonematrix;
@@ -632,6 +632,42 @@ void StudioAnimation::SetUpBones(std::vector<matrix3x4_t> &boneToModel, const ma
     }
 
     boneToModel.assign(d->boneToWorld, d->boneToWorld + pStudioHdr->numbones());
+}
+
+void StudioAnimation::ResetJiggleSimulation() {
+    d->jiggle.m_jiggleBoneState.RemoveAll();
+    d->jiggleTime.fill(-1);
+}
+
+void StudioAnimation::JiggleHostPose(std::span<const matrix3x4_t> input, std::vector<matrix3x4_t> &output) {
+    const auto *hdr = d->hosts.models.front()->hdr();
+    if (input.size() != size_t(hdr->numbones))
+        throw std::invalid_argument("host pose does not match the animation skeleton");
+    std::bitset<MAXSTUDIOBONES> affected;
+    std::optional<matrix3x4_t> inverseSpace = g_MatrixIdentity;
+    for (int i = 0; i < hdr->numbones; ++i) {
+        const auto &bone = *hdr->pBone(i);
+        auto goal = input[i];
+        if (bone.parent >= 0 && affected.test(bone.parent)) {
+            const auto local = ConcatTransforms(InverseAffine(input[bone.parent]), goal);
+            goal = ConcatTransforms(d->boneToWorld[bone.parent], local);
+            affected.set(i);
+        }
+        if (bone.proctype == ProcBoneType::Jiggle && bone.procindex &&
+            HasFlag(bone.flags, BoneFlags::AlwaysProcedural)) {
+            // The solver assumes a rigid frame. Reapply the host's scale/shear after solving its rotation.
+            const auto forward = goal.GetColumn(UP_AXIS).Normalized();
+            const auto left = CrossProduct(goal.GetColumn(LEFT_AXIS), forward).Normalized();
+            matrix3x4_t rigid;
+            rigid.Init(left, CrossProduct(forward, left), forward, goal.GetOrigin());
+            d->SolveJiggle(i, bone, rigid, g_MatrixIdentity, inverseSpace);
+            d->boneToWorld[i] = ConcatTransforms(d->boneToWorld[i], ConcatTransforms(MatrixInvert(rigid), goal));
+            affected.set(i);
+        } else {
+            d->boneToWorld[i] = goal;
+        }
+    }
+    output.assign(d->boneToWorld, d->boneToWorld + hdr->numbones);
 }
 
 std::optional<JiggleParams> StudioAnimation::GetJiggle(int bone) const {

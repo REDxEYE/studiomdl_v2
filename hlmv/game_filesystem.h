@@ -23,6 +23,7 @@ public:
     std::string FindMaterial(std::string_view relative) const; // Find("materials/" + relative)
 };
 
+std::string ResolveAssetPath(std::string_view path);
 [[noreturn]] void ThrowAssetError(std::string_view path, std::string_view reason);
 // The whole file, matching `path` case-insensitively; throws std::runtime_error when unreadable or larger than
 // `limit` bytes.

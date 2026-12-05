@@ -888,35 +888,6 @@ static void WriteSequenceInfo(StudioMdlState &ctx, StringTable &strings, vstd::B
     }
 }
 
-//-----------------------------------------------------------------------------
-// Purpose: Stub implementation
-// Input  : *group -
-//-----------------------------------------------------------------------------
-
-virtualmodel_t* studiohdr_t::GetVirtualModel() const {
-    return nullptr;
-}
-
-const studiohdr_t* virtualgroup_t::GetStudioHdr() const {
-    return (studiohdr_t*) cache;
-}
-
-uint8_t* studiohdr_t::GetAnimBlock(int i, bool preloadIfMissing) const {
-    return nullptr;
-}
-
-bool studiohdr_t::hasAnimBlockBeenPreloaded(int i) const {
-    return false;
-}
-
-int studiohdr_t::GetAutoplayList(unsigned short** pOut) const {
-    return 0;
-}
-
-const studiohdr_t* studiohdr_t::FindModel(void** cache, char const* modelname) const {
-    return nullptr;
-}
-
 
 // out: the buffer the section is appended to, the .mdl data or the .ani block data
 void WriteRLEAnimationData(StudioMdlState &ctx, s_animation_t* srcanim, vstd::Buffer &out, int w) {

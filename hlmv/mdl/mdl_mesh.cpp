@@ -623,6 +623,24 @@ std::optional<matrix3x4_t> EyeballRotationFrame(const MdlEyeball &eye)
     return frame;
 }
 
+EyeballPosition PoseEyeball(const MdlEyeball &eye, const matrix3x4_t &bone, const std::optional<Vector> &target)
+{
+    const auto org = VectorTransform(eye.org, bone);
+    auto up = VectorRotate(eye.up, bone);
+    auto forward = (target ? *target - org : VectorRotate(eye.forward, bone)).Normalized();
+    auto right = CrossProduct(forward, up).Normalized();
+    if (target)
+        forward = (forward + (eye.zoffset + eye.zoffset) * right).Normalized(); // shift N degrees off the target
+    right = CrossProduct(forward, up).Normalized();
+    up = CrossProduct(right, forward).Normalized();
+    float scale = 1.0f / eye.irisScale;
+    if (scale > 0)
+        scale = 1.0f / scale;
+    const auto u = right * -scale, v = up * -scale;
+    return {WithW(org, 0), WithW(eye.up, 0), WithW(u, -DotProduct(org, u) + 0.5f), WithW(v, -DotProduct(org, v) + 0.5f),
+            forward};
+}
+
 bool RotateEyeball(MdlEyeball &eye, int localAxis, float degrees)
 {
     const auto frame = EyeballRotationFrame(eye);

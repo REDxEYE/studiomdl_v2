@@ -10,21 +10,15 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <span>
 
 #include "render_gl.h"
 #include "render_math.h"
+#include "togl/vcs.h"
 
 class Material;
 class MaterialParams;
 
-// VCS file stems and combo indices of one vertex/pixel shader pair.
-struct ShaderCombo
-{
-    std::string vs, ps;
-    uint32_t vsStatic = 0, vsDynamic = 0, psStatic = 0, psDynamic = 0;
-    bool wrinkle = false; // Phong PS consumes signed wrinkle in TEXCOORD5.w
-    auto operator<=>(const ShaderCombo &) const = default;
-};
 
 // One linked program; the Shader that initialised it fills the vertex input locations (-1 = unused).
 struct ShaderProgram
@@ -46,13 +40,13 @@ struct ProgramContext
     Vector center{0, 0, 0};           // model centre, where distant lights are packed around
 };
 
-// Per-frame engine state: HLMV's one directional light and uniform ambient cube.
+// Per-frame engine state, in model space.
 struct FrameState
 {
     Vector camera{0, 0, 0};         // model space
-    Vector lightDirection{0, 0, 0}; // direction of travel
     Vector center{0, 0, 0};
-    Vector4D light{1, 1, 1, 1}, ambient{0.3f, 0.3f, 0.3f, 1};
+    std::span<const ViewerLight> lights;
+    Vector4D ambient{0.3f, 0.3f, 0.3f, 1};
     bool specular = true;
     // studiorender's R_MouthSetupVertexShader for mouth 0: -forward in model space and the mouth flex weight
     // (Teeth's $forward, $illumfactor); unset for models without mouths, where the VMT values apply.
@@ -86,6 +80,7 @@ public:
     virtual ~ShaderSet() = default;
     // The material for a parsed VMT; throws std::runtime_error for shaders the set does not port.
     virtual std::unique_ptr<Material> CreateMaterial(MaterialParams &params) const = 0;
+    virtual ShaderCombo LightCombo(const ShaderCombo &base, unsigned count) const = 0;
     // Initialises programs not tied to a material (the probe's supplied GLSL without model materials).
     virtual const Shader &FallbackShader() const = 0;
 };

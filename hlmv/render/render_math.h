@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 
 #include "mathlib/vmatrix.h"
@@ -19,6 +20,23 @@ struct RenderColor {
 
 static_assert(sizeof(RenderColor) == 4);
 static_assert(sizeof(Vector4D) == 4 * sizeof(float));
+
+inline constexpr unsigned MaxViewerLights = 4;
+
+struct ViewerLight
+{
+    Vector vector{0, 0, 0}; // point position or directional light's direction of travel, in model space
+    Vector color{0, 0, 0};  // linear RGB
+    float quadratic = 0;   // point attenuation: 1 / (1 + quadratic * distance^2)
+    bool directional = false;
+};
+
+struct ViewerLighting
+{
+    std::array<ViewerLight, MaxViewerLights> lights;
+    unsigned count = 0;
+    Vector ambient{0, 0, 0};
+};
 
 void InitHlmvMath();
 matrix3x4_t InverseAffine(const matrix3x4_t &transform);

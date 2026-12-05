@@ -1260,8 +1260,9 @@ void D3DToGL::PrintParameterToString ( uint32 dwToken, uint32 dwSourceOrDest, ch
 				}
 
 				// Index into single pc/vc[] register array with relative addressing
-				int nDstReg = -1;
-				FlagIndirectRegister( GetNextToken(), &nDstReg );
+				int nDstReg = ARL_DEST_X; // vs_1_1 encodes a0.x implicitly.
+				if ( m_dwMajorVersion >= 2 )
+					FlagIndirectRegister( GetNextToken(), &nDstReg );
 				if ( pARLDestReg ) 
 					*pARLDestReg = nDstReg;
 
@@ -1273,7 +1274,10 @@ void D3DToGL::PrintParameterToString ( uint32 dwToken, uint32 dwSourceOrDest, ch
 					nSrcSwizzle = 'z';
 				else if ( nDstReg == ARL_DEST_W )
 					nSrcSwizzle = 'w';
-				V_snprintf( buff, sizeof( buff ), "%s[int(va_r.%c) + %d]", szConstantRegName, nSrcSwizzle, dwRegNum );
+				if ( m_dwMajorVersion == 1 )
+					V_snprintf( buff, sizeof( buff ), "%s[int(floor(va_r.x)) + %d]", szConstantRegName, dwRegNum );
+				else
+					V_snprintf( buff, sizeof( buff ), "%s[int(va_r.%c) + %d]", szConstantRegName, nSrcSwizzle, dwRegNum );
 								
 				strcat_s( pRegisterName, nBufLen, buff );
 				
@@ -1321,6 +1325,8 @@ void D3DToGL::PrintParameterToString ( uint32 dwToken, uint32 dwSourceOrDest, ch
 			if ( m_bVertexShader )
 			{
 				Assert( dwRegNum == 0 );
+				if ( m_dwMajorVersion == 1 )
+					m_bDeclareAddressReg = true; // vs_1_1 writes a0.x using MOV, not MOVA.
 
 				V_snprintf( buff, sizeof( buff ), "va_r" );
 			}
@@ -3658,7 +3664,7 @@ void D3DToGL::EmitGlsl( const togl::ShaderAst &shader, CUtlBuffer *output, uint3
 		}
 	}
 
-	if ( m_bVertexShader && (m_bDoUserClipPlanes || m_bDoFixupZ  || m_bDoFixupY ) )
+	if ( m_bVertexShader && m_bDeclareVSOPos )
 	{
 		PrintIndentation( (char*)m_pBufParamCode->Base(), m_pBufParamCode->Size() );
 		StrcatToParamCode( "vec4 vTempPos;\n" );
@@ -3729,18 +3735,8 @@ void D3DToGL::EmitGlsl( const togl::ShaderAst &shader, CUtlBuffer *output, uint3
 			}
 
 			StrcatToALUCode( "vTempPos.xy += vcscreen.xy * vTempPos.w;\n" );
-
-			StrcatToALUCode( "gl_Position = vTempPos;\n" );
 		}
-		else
-		{
-			StrcatToParamCode( "OUTPUT oPos = result.position;\n" );
-
-			// TODO: insert clip distance computation something like this:
-			//
-			// StrcatToALUCode( "DP4 oCLP[0].x, oPos, c[215]; \n" );
-			//
-		}
+		StrcatToALUCode( "gl_Position = vTempPos;\n" );
 	}
 		
 	if ( m_bVertexShader )

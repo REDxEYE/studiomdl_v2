@@ -1,3 +1,4 @@
+#include "glsl_temporaries.h"
 #include "shader_ast.h"
 #include "tier0/dbg.h"
 #include "tier1/utlbuffer.h"
@@ -87,6 +88,17 @@ int main()
 	      optimized.contains("r0 = r2;") && optimized.contains("if ( fb0 )") && optimized.contains("else") &&
 	      optimized.contains("r1 = r3;") && optimized.contains("r1 = r4;") && optimized.contains("clamp(") &&
 	      optimized.contains("gl_FragData[0] = r0;"), "GLSL changed an observable write or branch");
+
+	const auto split = togl::SplitGlslTemporaries(
+		"// vec4 r0;\n\tvec4 r0;\n\tvec4 r1;\n\tvec4 r2;\n"
+		"\tr0.xy = r0.yx;\n\tif (b) r0.w = r1.z;\n"
+		"\tr2 = vec4(r0.xy, r0.ww) + r2;\n");
+	Check(split == "// vec4 r0;\n\tvec2 r0_xy;\n\tfloat r0_w;\n\tfloat r1_z;\n\tvec4 r2;\n"
+	      "\tr0_xy = r0_xy.yx;\n\tif (b) r0_w = r1_z;\n"
+	      "\tr2 = vec4(r0_xy, vec2(r0_w)) + r2;\n",
+	      "lane splitting changed swap, broadcast, branch, or full-vector use");
+	Check(togl::SplitGlslTemporaries("vec4 r0;\nr0.xy = r0.yz;\nr0.zw = r0.xy;\n").empty(),
+	      "overlapping swizzles must keep the four lanes together");
 
 	Reject({ps30, (5u << 24) | D3DSIO_MOV, dst(0), end}, "truncated shader instruction");
 	Reject({ps30, (1u << 24) | D3DSIO_MOV, dst(0), mov, dst(1), src(0), end}, "truncated instruction operands", true);

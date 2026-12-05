@@ -3,6 +3,7 @@
 #include "studio_anim.h"
 #include "studio.h"
 #include "tier1_v2/math_utils.hpp"
+#include "tier0/dbg.h"
 
 #include <algorithm>
 #include <array>
@@ -13,6 +14,9 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+
+// This standalone reader test does not link the viewer's material diagnostics.
+[[noreturn]] void MdlErrorV(std::string_view fmt, std::format_args args) { ErrorV(fmt, args); }
 
 namespace
 {
@@ -135,6 +139,34 @@ void CheckYForward(const char *model)
     Check(samePose(pose[tip], rest[tip]), "turning off correction did not reset the simulation");
     swing();
     Check(column(pose[tip], 2).Dot(left) < -0.05f, "turning off correction did not restore stock motion");
+
+    animation.ResetJiggleSimulation();
+    auto input = rest;
+    animation.JiggleHostPose(input, pose);
+    for (int i = 1; i <= 12; ++i) {
+        for (size_t bone = 0; bone < input.size(); ++bone)
+            input[bone].SetOrigin(rest[bone].GetOrigin() + left * (i * 0.2f));
+        animation.Advance(1.f / 120, 0);
+        animation.JiggleHostPose(input, pose);
+    }
+    Check(samePose(pose[0], input[0]), "host root pose was replaced by the sequence");
+    Check(column(pose[tip], 2).Dot(left) < -0.05f, "jiggle did not respond to the host pose");
+    Check(samePose(pose[child], ConcatTransforms(pose[tip], childLocal)), "host child did not follow simulated parent");
+    const auto last = pose;
+    animation.JiggleHostPose(input, pose);
+    Check(samePose(last[tip], pose[tip]) && samePose(last[child], pose[child]), "host jiggle stepped again without advance");
+    animation.ResetJiggleSimulation();
+    animation.JiggleHostPose(input, pose);
+    Check(samePose(pose[tip], input[tip]), "reset retained host jiggle velocity");
+
+    for (auto &bone : input)
+        for (int row = 0; row < 3; ++row)
+            for (int axis = 0; axis < 3; ++axis)
+                bone[row][axis] *= 1.5f + axis;
+    animation.ResetJiggleSimulation();
+    animation.JiggleHostPose(input, pose);
+    Check(samePose(pose[tip], input[tip]) && samePose(pose[child], input[child]),
+          "starting host jiggle stripped animated bone scale");
 }
 
 void CheckBake(const fs::path &source)

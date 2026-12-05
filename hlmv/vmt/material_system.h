@@ -19,13 +19,12 @@
 #include "render_math.h"
 #include "gl/shader_api.h"
 #include "vmt_patch.h"
+#include "material_blend.h"
 
 class KeyValues;
 class MaterialProxies;
 struct MaterialAnimatedTexture;
 
-// BaseVSShader's BlendType_t: none, SRC_ALPHA/ONE_MINUS_SRC_ALPHA, ONE/ONE, SRC_ALPHA/ONE.
-enum class MaterialBlend { None, Blend, Add, BlendAdd };
 
 // VTF uploads shared by every material built with the cache: a material rebuilt after an edit, or another material
 // naming the same file, reuses the GL texture instead of reading and uploading the file again. The cache only observes
@@ -149,20 +148,24 @@ private:
 
 // Finds `material` under the model's mounted game directories (MDL cdmaterials `searchPaths`, in order) and
 // builds it with `shaders`, with the Materials tab's `edits` applied over the VMT's parameters and its textures from
-// `textures`. Throws std::runtime_error with the VMT or texture path on failure.
+// `textures`. A non-empty `vmtText` is an inline VMT used instead of the file (see ReadMaterialSource). Throws
+// std::runtime_error with the VMT or texture path on failure.
 std::unique_ptr<Material> LoadMaterial(const ShaderSet &shaders, std::string_view modelPath, std::string_view material,
                                        const std::vector<std::string> &searchPaths, TextureCache &textures,
-                                       const MaterialEdits &edits = {});
+                                       const MaterialEdits &edits = {}, std::string_view vmtText = {});
 
 // What the Materials tab lists for a model material: the VMT LoadMaterial reads and its root parameters after patch
-// expansion and the fallback block, first occurrence of each name, in file order.
+// expansion and the fallback block, first occurrence of each name, in file order. With an inline `vmtText`, `vmt` is the
+// material's file if it exists, else where the first search path puts it in the model's mod.
 struct MaterialSource
 {
     std::string vmt, shader;
     std::vector<std::pair<std::string, std::string>> params;
 };
-MaterialSource ReadMaterialSource(std::string_view modelPath, std::string_view material, const std::vector<std::string> &searchPaths);
+MaterialSource ReadMaterialSource(std::string_view modelPath, std::string_view material, const std::vector<std::string> &searchPaths,
+                                  std::string_view vmtText = {});
 
-// Writes `edits` into `vmt` with PatchVmtText, keeping its layout. Throws std::runtime_error, leaving the file untouched,
-// when the patched file would not read back with exactly the edited parameters or cannot be written.
-void SaveMaterialEdits(std::string_view modelPath, std::string_view vmt, const MaterialEdits &edits);
+// Writes `edits` into `vmt` with PatchVmtText, keeping its layout; with an inline `vmtText` the edited inline VMT
+// replaces (or creates) the file. Throws std::runtime_error, leaving the file untouched, when the patched file would
+// not read back with exactly the edited parameters or cannot be written.
+void SaveMaterialEdits(std::string_view modelPath, std::string_view vmt, const MaterialEdits &edits, std::string_view vmtText = {});

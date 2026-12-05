@@ -21,89 +21,17 @@
 #include <utility>
 
 #include "material_system.h"
+#include "sfm_generic_material.h"
 #include "texture_upload.h"
-#include "tier1_v2/string_utils.hpp"
 
 namespace
 {
-struct ComboSlot
-{
-    const char *name;
-    uint32_t weight;
-    uint32_t count;
-};
-
-struct ComboLayout
-{
-    const char *shader;
-    uint32_t staticCount;
-    uint32_t dynamicCount;
-    std::span<const ComboSlot> combos;
-};
-
-#include "sfm_shader_combos.inc"
-#include "sfm_shader_combos_manual.inc"
-
-// Every layout must cover exactly its VCS static count with weights that are running products of counts.
-constexpr bool Consistent(const ComboLayout &layout)
-{
-    uint32_t weight = 1;
-    for (const auto &slot : layout.combos)
-    {
-        if (slot.weight != weight || slot.count == 0)
-            return false;
-        weight *= slot.count;
-    }
-    return weight == layout.staticCount;
-}
-static_assert(std::ranges::all_of(k_extractedLayouts, Consistent) && std::ranges::all_of(k_manualLayouts, Consistent));
-
-const ComboLayout *FindLayout(const std::string_view shader)
-{
-    for (const auto &layouts : {std::span<const ComboLayout>(k_extractedLayouts), std::span<const ComboLayout>(k_manualLayouts)})
-        if (const auto it = std::ranges::find(layouts, shader, &ComboLayout::shader); it != layouts.end())
-            return &*it;
-    return nullptr;
-}
-
-// Static combo id of `shader` with the named combos set; unnamed combos are 0.
-uint32_t StaticComboId(std::string_view shader, std::initializer_list<std::pair<std::string_view, uint32_t>> values)
-{
-    const auto *layout = FindLayout(shader);
-    if (!layout)
-        throw std::runtime_error(std::format("no combo layout for {}", shader));
-    uint32_t id = 0;
-    for (const auto &[name, value] : values)
-    {
-        const auto slot = std::ranges::find_if(layout->combos, [&](const ComboSlot &s) { return s.name && name == s.name; });
-        if (slot == layout->combos.end())
-            throw std::runtime_error(std::format("{} has no combo {}", shader, name));
-        if (value >= slot->count)
-            throw std::runtime_error(std::format("{} combo {} = {} is outside 0..{}", shader, name, value, slot->count - 1));
-        id += slot->weight * value;
-    }
-    return id;
-}
-
-// Dynamic combos for the viewport's draws: one directional light, no flashlight, no fog, uncompressed
-// pre-skinned vertices. Values from the same DLL's dynamic GetIndex functions:
-// vertexlit_and_unlit_generic_vs30 (0x10054190): COMPRESSED_VERTS 1, DYNAMIC_LIGHT 2, SKINNING 4, ...
-// phong_ps30: NUM_LIGHTS has weight 4 (one light => 4).
-constexpr uint32_t genericVsDynamicLight = 2;
-constexpr uint32_t phongPsOneLight = 4;
-constexpr uint32_t bumpPsOneLightAmbient = 2 + 10;
-// Eyes_dx9 (0x1001AD10) VS dynamic: DYNAMIC_LIGHT weight 8 (COMPRESSED_VERTS 1, SKINNING 2, fog 4 below it).
-constexpr uint32_t eyesVsDynamicLight = 8;
-// EyeRefract_dx9 (0x10018420) VS dynamic: DYNAMIC_LIGHT weight 8, NUM_LIGHTS weight 16; PS dynamic NUM_LIGHTS weight 2.
-constexpr uint32_t eyeRefractVsOneLight = 8 + 16;
-constexpr uint32_t eyeRefractPsOneLight = 2;
+using namespace sfm;
 // Teeth_DX9 (0x10049FF0): teeth_vs30 DYNAMIC_LIGHT weight 8 (COMPRESSED_VERTS 1, fog 2, SKINNING 4, STATIC_LIGHT 16,
 // MORPHING 32); teeth_bump_ps30 NUM_LIGHTS weight 2 and AMBIENT_LIGHT weight 10 (fog 1, WRITE_DEPTH_TO_DESTALPHA 20).
 constexpr uint32_t teethVsDynamicLight = 8;
-constexpr uint32_t teethBumpPsOneLightAmbient = 2 + 10;
+constexpr uint32_t teethBumpPsAmbient = 10;
 
-// Default and stand-in texture colours (Source's white, gray, flat-normal and empty-cornea textures).
-const RenderColor kWhite{255, 255, 255}, kBlack{0, 0, 0}, kGray{160, 160, 164}, kFlatNormal{128, 128, 255}, kEmptyCornea{128, 128, 0, 0};
 
 // What a VertexLitGeneric/UnlitGeneric/Phong material binds on every draw, in the registers the SFM shader reads.
 struct GenericMaterial : Material
@@ -123,99 +51,6 @@ struct GenericMaterial : Material
     }
 };
 
-float GammaToLinear(float gamma)
-{
-    gamma = std::clamp(gamma, 0.f, 1.f);
-    return gamma <= 0.04045f ? gamma / 12.92f : std::pow((gamma + 0.055f) / 1.055f, 2.4f);
-}
-
-Vector4D GammaToLinear(const Vector4D &color)
-{
-    return {GammaToLinear(color.x), GammaToLinear(color.y), GammaToLinear(color.z), color.w};
-}
-
-// $envmap into `texture`; HLMV binds hlmv/cubemap as the local cubemap env_cubemap resolves to. False without $envmap
-// unless `required` (EyeRefract always samples one).
-bool LoadEnvmap(MaterialParams &params, GlTexture &texture, bool required = false)
-{
-    auto name = params.getString("$envmap");
-    if (name.empty() && !required)
-        return false;
-    if (name.empty() || vstd::iequals(name, "env_cubemap"))
-        name = "hlmv/cubemap";
-    params.loadTexture(texture, name, true);
-    return true;
-}
-
-// BaseVSShader::EvaluateBlendRequirements(BASETEXTURE): blend for alpha modulation (`alpha` < 1), $vertexalpha, or
-// base alpha that means translucency (CBaseShader::TextureIsTranslucent: an alpha channel, $translucent or $alphatest,
-// alpha not used for self-illumination or envmap masking) unless alpha tested; $additive picks the additive pair.
-bool EvaluateBlend(MaterialParams &params, Material &material, bool baseAlpha, float alpha)
-{
-    const bool alphaTest = params.getInt("$alphatest") != 0;
-    const bool alphaUsedElsewhere =
-        (params.getInt("$selfillum") && !params.has("$selfillummask")) || params.getInt("$basealphaenvmapmask");
-    const bool textureTranslucent = baseAlpha && !params.getInt("$opaquetexture") && !alphaUsedElsewhere &&
-                                    (params.getInt("$translucent") || alphaTest);
-    const bool blend = alpha < 1 || params.getInt("$vertexalpha") || (textureTranslucent && !alphaTest);
-    material.blend = params.getInt("$additive") ? (blend ? MaterialBlend::BlendAdd : MaterialBlend::Add)
-                     : blend ? MaterialBlend::Blend : MaterialBlend::None;
-    material.alphaTest = alphaTest;
-    if (const float reference = params.getFloat("$alphatestreference"); reference > 0)
-        material.alphaTestReference = reference;
-    return textureTranslucent;
-}
-
-std::string_view Trimmed(std::string_view text)
-{
-    constexpr auto space = " \t\n\v\f\r";
-    const auto first = text.find_first_not_of(space);
-    return first == std::string_view::npos ? std::string_view{} : text.substr(first, text.find_last_not_of(space) - first + 1);
-}
-
-bool ParseFloat(std::string_view text, float &value)
-{
-    if (text.starts_with('+'))
-        text.remove_prefix(1);
-    const auto [end, error] = vstd::from_chars_float(text.data(), text.data() + text.size(), value);
-    return error == std::errc{} && end == text.data() + text.size();
-}
-
-// A colour parameter written as [r g b], {r g b} or one float for all channels (Source's material var parser
-// accepts both); keeps `value.w`.
-Vector4D GetColor(MaterialParams &params, const char *key, Vector4D value)
-{
-    const std::string raw = params.getString(key);
-    const auto text = Trimmed(raw);
-    if (text.empty())
-        return value;
-    if (text.front() == '[' || text.front() == '{')
-    {
-        params.getVector(key, value);
-        return value;
-    }
-    const float scalar = params.getFloat(key);
-    return {scalar, scalar, scalar, value.w};
-}
-
-// $detailscale as one float or [x y]; Source's default is 4.
-Vector2D DetailScale(MaterialParams &params)
-{
-    const std::string raw = params.getString("$detailscale");
-    auto text = Trimmed(raw);
-    if (text.empty())
-        return {4, 4};
-    if (text.front() == '[' || text.front() == '{')
-        text = text.substr(1, text.size() - 2);
-    auto parts = vstd::split(text, " ");
-    std::erase_if(parts, [](std::string_view part) { return part.empty(); });
-    float x = 0, y = 0;
-    const bool okX = !parts.empty() && ParseFloat(parts[0], x);
-    const bool okY = parts.size() < 2 ? (y = x, true) : ParseFloat(parts[1], y);
-    if (!okX || !okY || parts.size() > 2 || !std::isfinite(x) || !std::isfinite(y))
-        params.fail("invalid $detailscale");
-    return {x, y};
-}
 
 // Eyes_dx9 0x1001AD10, EyeRefract_dx9 0x10018420
 struct EyeMaterial : Material
@@ -318,17 +153,59 @@ void InitStandard(ShaderProgram &state, Inputs inputs, bool lights)
         program.setUniformValue(std::format("sampler{}", unit).c_str(), unit);
 }
 
-// Source's pixel shaders pack a directional light as a distant point.
-Vector4D PackedLight(const FrameState &frame) { return WithW(frame.center - frame.lightDirection * 10000, 0); }
+// The pixel shaders express directional lights as distant points.
+Vector PackedPosition(const ViewerLight &light, const Vector &center)
+{
+    return light.directional ? center - light.vector * 10000 : light.vector;
+}
+
+void SetPixelLights(GlProgram &program, const FrameState &frame, const char *firstRegister)
+{
+    // The first three lights use pairs of RGB/XYZ registers. The fourth uses their six spare w lanes.
+    std::array<Vector4D, 6> packed;
+    packed.fill({0, 0, 0, 0});
+    for (size_t i = 0; i < std::min<size_t>(frame.lights.size(), 3); ++i)
+    {
+        packed[2 * i] = WithW(frame.lights[i].color, 0);
+        packed[2 * i + 1] = WithW(PackedPosition(frame.lights[i], frame.center), 0);
+    }
+    if (frame.lights.size() == 4)
+    {
+        const auto &color = frame.lights[3].color;
+        const auto position = PackedPosition(frame.lights[3], frame.center);
+        packed[0].w = color.x;
+        packed[1].w = color.y;
+        packed[2].w = color.z;
+        packed[3].w = position.x;
+        packed[4].w = position.y;
+        packed[5].w = position.z;
+    }
+    program.setUniformValueArray(firstRegister, packed.data(), int(packed.size()));
+}
 
 void SetStandardFrame(ShaderProgram &state, const FrameState &frame)
 {
     auto &program = state.gl;
     program.setUniformValue("vc[2]", WithW(frame.camera, 0));
-    program.setUniformValue("vc[28]", WithW(frame.lightDirection, 0));
+    program.setUniformValue("i0", int(frame.lights.size()));
     const std::array<Vector4D, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
     program.setUniformValueArray("vc[21]", cube.data(), 6);
-    program.setUniformValue("vc[27]", frame.light);
+    std::array<Vector4D, MaxViewerLights * 5> rows;
+    constexpr const char *enabled[] = {"b0", "b1", "b2", "b3"};
+    for (size_t i = 0; i < MaxViewerLights; ++i)
+    {
+        const bool active = i < frame.lights.size();
+        const ViewerLight unused{{1, 0, 0}, {0, 0, 0}, 0, true};
+        const auto &light = active ? frame.lights[i] : unused;
+        auto *reg = rows.data() + 5 * i;
+        reg[0] = WithW(light.color, float(light.directional));
+        reg[1] = WithW(light.directional ? light.vector : Vector(0, 0, 0), 0);
+        reg[2] = WithW(PackedPosition(light, frame.center), 1);
+        reg[3] = {0, 1, 1, 1};
+        reg[4] = {1, 0, light.directional ? 0.f : light.quadratic, 0};
+        program.setUniformValue(enabled[i], int(active));
+    }
+    program.setUniformValueArray("vc[27]", rows.data(), int(rows.size()));
 }
 
 // Proxy outputs that replace static values (Material::UpdateProxies ran for this frame): $color/$color2/$alpha rebuild
@@ -416,8 +293,7 @@ public:
         const std::array<Vector4D, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
         program.setUniformValueArray("pc[4]", cube.data(), 6);
         program.setUniformValue("pc[11]", WithW(frame.camera, 0)); // GetWorldSpaceCameraPosition
-        program.setUniformValue("pc[20]", WithW(frame.light.AsVector3D(), 0));
-        program.setUniformValue("pc[21]", PackedLight(frame));
+        SetPixelLights(program, frame, "pc[20]");
     }
 
     void SetDraw(ShaderProgram &state, Material &base, const FrameState &frame, const EyeState &) const override
@@ -452,8 +328,7 @@ public:
         auto &program = state.gl;
         const std::array<Vector4D, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
         program.setUniformValueArray("pc[5]", cube.data(), 6);
-        program.setUniformValue("pc[13]", WithW(frame.light.AsVector3D(), 0));
-        program.setUniformValue("pc[14]", PackedLight(frame));
+        SetPixelLights(program, frame, "pc[13]");
     }
 
     void SetDraw(ShaderProgram &state, Material &base, const FrameState &frame, const EyeState &) const override
@@ -524,8 +399,7 @@ public:
         SetStandardFrame(state, frame);
         auto &program = state.gl;
         program.setUniformValue("pc[4]", WithW(frame.camera, 0)); // EyeRefract's camera register
-        program.setUniformValue("pc[20]", WithW(frame.light.AsVector3D(), 0));
-        program.setUniformValue("pc[21]", PackedLight(frame));
+        SetPixelLights(program, frame, "pc[20]");
         // PI_SetPixelShaderAmbientLightCubeLuminance(10): mean Rec.601 luminance of the cube, saturated.
         const auto &a = frame.ambient;
         const float luminance = std::clamp(0.3f * a.x + 0.59f * a.y + 0.11f * a.z, 0.f, 1.f);
@@ -578,8 +452,7 @@ public:
         // The bumped pixel shader lights per pixel: ambient cube c4..c9, light c20/c21 (PI_SetPixelShader*).
         const std::array<Vector4D, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
         program.setUniformValueArray("pc[4]", cube.data(), 6);
-        program.setUniformValue("pc[20]", WithW(frame.light.AsVector3D(), 0));
-        program.setUniformValue("pc[21]", PackedLight(frame));
+        SetPixelLights(program, frame, "pc[20]");
     }
 
     void SetDraw(ShaderProgram &state, Material &base, const FrameState &frame, const EyeState &) const override
@@ -595,6 +468,24 @@ public:
 class SfmShaderSet final : public ShaderSet
 {
 public:
+    ShaderCombo LightCombo(const ShaderCombo &base, unsigned count) const override
+    {
+        auto combo = base;
+        if (combo.ps == "phong_ps30")
+            combo.psDynamic = phongPsLightStride * count;
+        else if (combo.ps == "vertexlit_and_unlit_generic_bump_ps30")
+            combo.psDynamic = bumpPsAmbient + 2 * count;
+        else if (combo.ps == "eye_refract_ps30")
+        {
+            combo.vsDynamic = count ? eyeRefractVsDynamicLight + eyeRefractVsLightStride * count : 0;
+            combo.psDynamic = eyeRefractPsLightStride * count;
+        }
+        else if (combo.ps == "teeth_bump_ps30")
+            combo.psDynamic = teethBumpPsAmbient + 2 * count;
+        // Generic, Eyes and non-bumped Teeth use i0 rather than a count combo.
+        return combo;
+    }
+
     std::unique_ptr<Material> CreateMaterial(MaterialParams &params) const override
     {
         if (params.isShader("Eyes") || params.isShader("EyeRefract"))
@@ -632,220 +523,19 @@ private:
         combo.ps = bump ? "teeth_bump_ps30" : "teeth_ps30";
         combo.vsStatic = StaticComboId(combo.vs, {{"DOPIXELFOG", 1}});
         combo.vsDynamic = bump ? 0 : teethVsDynamicLight;
-        combo.psDynamic = bump ? teethBumpPsOneLightAmbient : 0;
+        combo.psDynamic = bump ? teethBumpPsAmbient + 2 : 0;
         return out;
     }
 
-    // VertexLitGeneric/UnlitGeneric and $phong. Registers and samplers follow the SFM shaders (SDK 2013 layout,
-    // checked against the translated GLSL); parameter handling ports CS:GO's vertexlitgeneric_dx9_helper.cpp and
-    // phong_dx9_helper.cpp. No flashlight, seamless mapping or distance alpha.
     std::unique_ptr<Material> CreateGenericMaterial(MaterialParams &params, bool unlit) const
     {
-        const bool phong = !unlit && params.getInt("$phong");
-        auto out = std::make_unique<GenericMaterial>();
-        const bool bump = !phong && !unlit && params.has("$bumpmap");
-        const bool diffuseWarp = !phong && !unlit && params.has("$lightwarptexture");
-        out->shader = phong ? static_cast<const Shader *>(&m_phong) : bump || diffuseWarp ? static_cast<const Shader *>(&m_bump) : &m_generic;
-        auto &ps = out->psConstants;
-        // Source binds its white texture when $basetexture is absent (SFM HLMV renders such meshes white).
-        bool baseAlpha = false;
-        params.getTexture(out->base, "$basetexture", kWhite, true, &baseAlpha);
-        params.accept({"$model", "$surfaceprop", "$nodecal"});
-
-        // c1 (SetModulationPixelShaderDynamicState_LinearColorSpace): GammaToLinear($color * $color2), $alpha.
-        out->color = GetColor(params, "$color", {1, 1, 1, 1});
-        out->color2 = GetColor(params, "$color2", {1, 1, 1, 1});
-        out->alpha = std::clamp(params.getFloat("$alpha", 1), 0.f, 1.f);
-        const auto modulation = WithW((out->color * out->color2).AsVector3D(), out->alpha);
-        // Materials sharing a program must reset the transform after another draw's TextureScroll.
-        out->vsConstants[48] = {1, 0, 0, 0};
-        out->vsConstants[49] = {0, 1, 0, 0};
-        ps[1] = GammaToLinear(modulation);
-
-        out->opacityFromBaseAlpha = EvaluateBlend(params, *out, baseAlpha, modulation.w);
-
-        const auto texture = [&](int unit, const char *key, RenderColor fallback, bool srgb) {
-            if (!params.has(key))
-                return false;
-            params.getTexture(out->addTexture(unit), key, fallback, srgb);
-            return true;
-        };
-        // $detail on sampler `unit`; $detailscale scales the base UVs into vc[52..53]
-        // (SetVertexShaderTextureScaledTransform). Returns the blend mode, or -1 without a detail texture.
-        const auto detail = [&](int unit, int modes) {
-            if (!params.has("$detail"))
-                return -1;
-            const int mode = params.getInt("$detailblendmode");
-            if (mode < 0 || mode >= modes)
-                params.fail(std::format("unsupported $detailblendmode {}", mode));
-            // IsSRGBDetailTexture: detail over base, fade and base over detail blend colours.
-            texture(unit, "$detail", kGray, mode == 2 || mode == 3 || mode == 4);
-            const auto scale = DetailScale(params);
-            out->vsConstants[52] = {scale.x, 0, 0, 0};
-            out->vsConstants[53] = {0, scale.y, 0, 0};
-            out->hasDetail = true;
-            return mode;
-        };
-        const bool halfLambert = params.getInt("$halflambert") != 0;
-        const bool pixelFog = params.getInt("$vertexfog") == 0; // !( $flags & MATERIAL_VAR_VERTEXFOG )
-        const bool selfIllum = params.getInt("$selfillum") != 0;
-        const auto selfIllumTint = GetColor(params, "$selfillumtint", {1, 1, 1, 0});
-        const float tintFactor = params.getInt("$notint") ? -1.f : params.getInt("$blendtintbybasealpha") ? 0.f : 1.f;
-        const auto loadEnvmap = [&](int unit) {
-            return params.has("$envmap") && LoadEnvmap(params, out->addTexture(unit, GlTexture::TargetCubeMap));
-        };
-        auto &combo = out->combo;
-        if (bump || diffuseWarp)
-        {
-            const int detailMode = detail(2, 7);
-            const bool selfIllumFresnel = selfIllum && detailMode < 0 && params.getInt("$selfillumfresnel") != 0;
-            const bool envmapFromNormal = bump && !selfIllumFresnel && params.getInt("$normalmapalphaenvmapmask") != 0;
-            // An explicit or base-alpha mask cannot be sampled by the bump variant; normal alpha takes precedence.
-            const bool envmap = (!bump || envmapFromNormal ||
-                                 (!params.getInt("$basealphaenvmapmask") && !params.has("$envmapmask"))) && loadEnvmap(1);
-            const bool lightwarp = diffuseWarp && !selfIllumFresnel && texture(9, "$lightwarptexture", kWhite, false);
-            params.getTexture(out->addTexture(3), "$bumpmap", kFlatNormal, false);
-            if (envmap)
-            {
-                ps[0] = GammaToLinear(GetColor(params, "$envmaptint", {1, 1, 1, 0}));
-                const float contrast = params.getFloat("$envmapcontrast");
-                ps[2] = {contrast, contrast, contrast, 0};
-                ps[3] = GetColor(params, "$envmapsaturation", {1, 1, 1, 0});
-            }
-            ps[4] = WithW(selfIllumTint.AsVector3D(), detailMode >= 0 ? params.getFloat("$detailblendfactor", 1) : 1);
-            if (selfIllumFresnel)
-            {
-                Vector4D minMaxExp{0, 1, 1, 0};
-                params.getVector("$selfillumfresnelminmaxexp", minMaxExp);
-                const float bias = minMaxExp.y != 0 ? minMaxExp.x / minMaxExp.y : 0;
-                ps[11] = {1 - bias, bias, minMaxExp.z, minMaxExp.y};
-            }
-            ps[12] = {tintFactor, 0, 0, 0};
-            combo.vs = "vertexlit_and_unlit_generic_bump_vs30";
-            combo.ps = "vertexlit_and_unlit_generic_bump_ps30";
-            combo.vsStatic = StaticComboId(combo.vs, {{"HALFLAMBERT", halfLambert}, {"USE_WITH_2B", 1},
-                                                       {"DECAL", params.getInt("$decal") != 0}, {"DOPIXELFOG", pixelFog}});
-            combo.psStatic = StaticComboId(combo.ps, {
-                {"CUBEMAP", envmap}, {"DIFFUSELIGHTING", 1}, {"LIGHTWARPTEXTURE", lightwarp},
-                {"SELFILLUM", selfIllum && (baseAlpha || selfIllumFresnel)}, {"SELFILLUMFRESNEL", selfIllumFresnel},
-                {"NORMALMAPALPHAENVMAPMASK", envmap && envmapFromNormal}, {"HALFLAMBERT", halfLambert},
-                {"DETAILTEXTURE", detailMode >= 0}, {"DETAIL_BLEND_MODE", uint32_t(std::max(detailMode, 0))}, {"DOPIXELFOG", pixelFog}});
-            combo.psDynamic = bumpPsOneLightAmbient;
-            return out;
-        }
-        if (!phong)
-        {
-            const int detailMode = detail(2, 10);
-            const bool envmap = loadEnvmap(1);
-            const bool envmapMask = texture(4, "$envmapmask", kWhite, false);
-            const bool selfIllumMask = selfIllum && texture(11, "$selfillummask", kWhite, false);
-            const bool selfIllumInEnvmapMask = params.getInt("$selfillum_envmapmask_alpha") != 0 && envmapMask;
-            const bool baseAlphaEnvmapMask = params.getInt("$basealphaenvmapmask") != 0;
-            if (envmap)
-            {
-                ps[0] = GammaToLinear(GetColor(params, "$envmaptint", {1, 1, 1, 0}));
-                const float contrast = params.getFloat("$envmapcontrast");
-                ps[2] = {contrast, contrast, contrast, 0};
-            }
-            ps[3] = WithW(GetColor(params, "$envmapsaturation", {1, 1, 1, 0}).AsVector3D(), selfIllumMask);
-            ps[4] = WithW(selfIllumTint.AsVector3D(), detailMode >= 0 ? params.getFloat("$detailblendfactor", 1) : 1);
-            if (detailMode >= 0)
-                ps[10] = GammaToLinear(GetColor(params, "$detailtint", {1, 1, 1, 0}));
-            ps[11] = {params.getFloat("$selfillummaskscale", 1), 0, 0, 0};
-            ps[12] = {tintFactor, 0, 0, 0}; // shader controls: tint by base alpha, no depth/fog alpha, no vertex alpha
-            combo.vs = "vertexlit_and_unlit_generic_vs30";
-            combo.ps = "vertexlit_and_unlit_generic_ps30";
-            combo.vsStatic = StaticComboId(combo.vs, {{"CUBEMAP", envmap}, {"HALFLAMBERT", halfLambert && !unlit}, {"DOPIXELFOG", pixelFog}});
-            combo.vsDynamic = unlit ? 0 : genericVsDynamicLight;
-            combo.psStatic = StaticComboId(combo.ps, {
-                {"DETAILTEXTURE", detailMode >= 0}, {"DETAIL_BLEND_MODE", uint32_t(std::max(detailMode, 0))}, {"CUBEMAP", envmap},
-                {"DIFFUSELIGHTING", !unlit}, {"ENVMAPMASK", envmapMask && (envmap || selfIllumInEnvmapMask)},
-                {"BASEALPHAENVMAPMASK", baseAlphaEnvmapMask && envmap}, {"SELFILLUM", selfIllum},
-                {"SELFILLUM_ENVMAPMASK_ALPHA", selfIllumInEnvmapMask}, {"DOPIXELFOG", pixelFog}});
-            return out;
-        }
-
-        // SFM phong draw (0x100380F0): bPhongHalfLambert is true unless $phongdisablehalflambert is set.
-        const bool phongHalfLambert = params.getInt("$phongdisablehalflambert") == 0;
-        const bool exponentTexture = params.has("$phongexponenttexture");
-        params.getTexture(out->addTexture(7), "$phongexponenttexture", kWhite, false);
-        const bool lightwarp = texture(2, "$lightwarptexture", kWhite, false);
-        const bool phongWarp = texture(1, "$phongwarptexture", kWhite, false);
-        const int detailMode = detail(13, 7);
-        const bool envmap = loadEnvmap(8);
-        const bool normalAlphaEnvmapMask = envmap && params.getInt("$normalmapalphaenvmapmask") != 0;
-        const bool baseAlphaPhongMask = params.getInt("$basemapalphaphongmask") != 0;
-        const bool baseLuminancePhongMask = params.getInt("$basemapluminancephongmask") != 0;
-        // SFM reads the Phong mask from normal alpha by default. TF materials that disable it get opaque normal alpha when
-        // nothing else reads that channel and GL can swizzle.
-        bool opaqueNormalAlpha = false;
-        if (params.getInt("$bumpmapalphaphongmask", 1) == 0 && !baseAlphaPhongMask && !baseLuminancePhongMask && params.has("$bumpmap"))
-        {
-            if (!normalAlphaEnvmapMask && out->base.swizzleAvailable())
-                opaqueNormalAlpha = true;
-            else
-                out->ignored.push_back("$bumpmapalphaphongmask (SFM cannot separate Phong and envmap normal alpha, or GL lacks swizzle)");
-        }
-        auto &normal = out->addTexture(3);
-        params.getTexture(normal, "$bumpmap", kFlatNormal, false, nullptr, opaqueNormalAlpha);
-        // The SFM Phong pixel shader samples compression at negative weights and stretch at positive weights.
-        for (const auto &[unit, key, fallback] : {
-                 std::tuple{9, "$compress", &out->base}, std::tuple{10, "$stretch", &out->base},
-                 std::tuple{11, "$bumpcompress", &normal}, std::tuple{12, "$bumpstretch", &normal}})
-            if (params.has(key))
-            {
-                params.getTexture(out->addTexture(unit), key, unit < 11 ? kWhite : kFlatNormal, unit < 11,
-                                  nullptr, unit >= 11 && opaqueNormalAlpha);
-                combo.wrinkle = true;
-            }
-            else
-                out->wrinkleFallbacks[unit - 9] = fallback;
-        const bool selfIllumMask = selfIllum && texture(14, "$selfillummask", kWhite, false);
-        if (selfIllum && !selfIllumMask)
-            UploadSolidColor(out->addTexture(14), kBlack);
-        const bool selfIllumFresnel = selfIllum && params.getInt("$selfillumfresnel") != 0;
-        const bool rimLight = params.getInt("$rimlight") != 0;
-
-        const float exponent = params.getFloat("$phongexponent");
-        Vector4D fresnelBoost{0, 0.5f, 1, params.getFloat("$phongboost", 1)};
-        if (!std::isfinite(exponent) || exponent < 0 || !std::isfinite(fresnelBoost.w))
-            params.fail("invalid Phong exponent or boost");
-        params.getVector("$phongfresnelranges", fresnelBoost);
-        auto tint = GetColor(params, "$phongtint", {1, 1, 1, 4});
-        if (rimLight)
-            tint.w = std::max(params.getFloat("$rimlightexponent", 4), 1.f);
-        const bool albedoTint = params.getInt("$phongalbedotint") != 0;
-        if (tint.AsVector3D() == vec3_origin) // no constant tint: the exponent map's albedo tint, or white
-            tint = albedoTint && exponentTexture ? Vector4D(-1, 0, 0, tint.w) : Vector4D(1, 1, 1, tint.w);
-
-        ps[0] = WithW(selfIllumTint.AsVector3D(),
-                          detailMode >= 0 ? params.getFloat("$detailblendfactor", 1) : params.getFloat("$phongalbedoboost", 1));
-        if (envmap)
-            ps[2] = WithW(GetColor(params, "$envmaptint", {1, 1, 1, 0}).AsVector3D(), normalAlphaEnvmapMask);
-        if (selfIllumFresnel)
-        {
-            Vector4D minMaxExp{0, 1, 1, 0};
-            params.getVector("$selfillumfresnelminmaxexp", minMaxExp);
-            const float bias = minMaxExp.y != 0 ? minMaxExp.x / minMaxExp.y : 0;
-            ps[3] = {1 - bias, bias, minMaxExp.z, minMaxExp.y};
-        }
-        ps[10] = {envmap ? params.getFloat("$envmapfresnel") : 0, float(baseLuminancePhongMask), exponent,
-                  float(selfIllumMask)};
-        if (rimLight)
-            ps[13] = {float(exponentTexture && params.getInt("$rimmask") != 0), 0, 0, 0};
-        ps[14] = {1, 1, 1, rimLight ? params.getFloat("$rimlightboost", 1) : 1};
-        ps[19] = fresnelBoost;
-        ps[26] = tint;
-        ps[27] = {float(baseAlphaPhongMask), 0, tintFactor, float(params.getInt("$invertphongmask") != 0)};
-        combo.vs = "phong_vs30";
-        combo.ps = "phong_ps30";
-        combo.vsStatic = StaticComboId(combo.vs, {{"DOPIXELFOG", pixelFog}});
-        combo.psStatic = StaticComboId(combo.ps, {
-            {"CUBEMAP", envmap}, {"SELFILLUM", selfIllum}, {"SELFILLUMFRESNEL", selfIllumFresnel}, {"LIGHTWARPTEXTURE", lightwarp},
-            {"PHONGWARPTEXTURE", phongWarp}, {"WRINKLEMAP", combo.wrinkle}, {"DETAIL_BLEND_MODE", uint32_t(std::max(detailMode, 0))},
-            {"DETAILTEXTURE", detailMode >= 0},
-            {"RIMLIGHT", rimLight}, {"PHONG_HALFLAMBERT", phongHalfLambert}});
-        combo.psDynamic = phongPsOneLight;
+        auto out = BuildGenericMaterial<GenericMaterial>(params, unlit);
+        if (out->combo.vs == "phong_vs30")
+            out->shader = &m_phong;
+        else if (out->combo.vs == "vertexlit_and_unlit_generic_bump_vs30")
+            out->shader = &m_bump;
+        else
+            out->shader = &m_generic;
         return out;
     }
 
@@ -857,37 +547,18 @@ private:
         params.getTexture(out->base, "$basetexture", kWhite, true);
         params.getTexture(out->iris, "$iris", kWhite, true);
         params.accept({"$model", "$surfaceprop", "$nodecal"});
-        const bool halfLambert = params.getInt("$halflambert") != 0;
-        auto &combo = out->combo;
+        auto setup = BuildEyeSetup(params, refract, 1);
+        out->combo = std::move(setup.combo);
         if (!refract)
-        {
-            combo.vs = "eyes_vs30";
-            combo.ps = "eyes_ps30";
-            combo.vsStatic = StaticComboId(combo.vs, {{"HALFLAMBERT", halfLambert}, {"DOPIXELFOG", 1}});
-            combo.vsDynamic = eyesVsDynamicLight;
             return out;
-        }
-
         params.getTexture(out->cornea, "$corneatexture", kEmptyCornea, false);
         params.getTexture(out->ambientOccl, "$ambientoccltexture", kWhite, true);
         LoadEnvmap(params, out->envmap, true);
-        const bool lightwarp = params.has("$lightwarptexture");
-        if (lightwarp)
+        if (setup.lightwarp)
             params.getTexture(out->lightwarp, "$lightwarptexture", kWhite, false);
-        const bool sphereTexKill = params.getInt("$spheretexkillcombo") != 0;
-        const bool raytraceSphere = params.getInt("$raytracesphere") != 0;
-        // EyeRefract_dx9 dynamic state (0x10018420) and its parameter defaults.
-        out->const0 = {params.getFloat("$dilation", 0.5f), params.getFloat("$glossiness", 1), 0, params.getFloat("$corneabumpstrength", 1)};
-        out->ambientOcclColor = {0.33f, 0.33f, 0.33f, std::clamp(params.getFloat("$ambientocclusion", 0), 0.f, 1.f)};
-        params.getVector("$ambientocclcolor", out->ambientOcclColor);
-        out->const6 = {1, params.getFloat("$eyeballradius", 0.5f), 1, params.getFloat("$parallaxstrength", 0.25f)};
-        combo.vs = "eye_refract_vs30";
-        combo.ps = "eye_refract_ps30";
-        combo.vsStatic = StaticComboId(combo.vs, {{"HALFLAMBERT", halfLambert}, {"LIGHTWARPTEXTURE", lightwarp}, {"DOPIXELFOG", 1}});
-        combo.vsDynamic = eyeRefractVsOneLight;
-        combo.psStatic = StaticComboId(combo.ps, {{"LIGHTWARPTEXTURE", lightwarp}, {"SPHERETEXKILLCOMBO", sphereTexKill},
-                                                  {"RAYTRACESPHERE", raytraceSphere}});
-        combo.psDynamic = eyeRefractPsOneLight;
+        out->const0 = setup.const0;
+        out->ambientOcclColor = setup.ambientOcclColor;
+        out->const6 = setup.const6;
         return out;
     }
 

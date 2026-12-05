@@ -66,6 +66,16 @@ struct MdlEyeSettings
 bool ValidEyeball(const MdlEyeball &eye);
 std::optional<matrix3x4_t> EyeballRotationFrame(const MdlEyeball &eye);
 bool RotateEyeball(MdlEyeball &eye, int localAxis, float degrees);
+
+// studiorender's R_StudioEyeballPosition (r_studioflex.cpp) with HLMV's config (no eye shift, eyes move, no extra
+// size) as SetEyeMaterialVars hands it to eye shaders: the unshifted origin, mstudioeyeball_t::up as stored and the
+// iris U/V projections. Looks at model-space `target`, or along the eyeball's posed rest forward without one.
+struct EyeballPosition
+{
+    Vector4D origin, up, irisU, irisV;
+    Vector forward;
+};
+EyeballPosition PoseEyeball(const MdlEyeball &eye, const matrix3x4_t &boneToModel, const std::optional<Vector> &target);
 void SaveMdlEyes(std::string_view path, const MdlEyeSettings &original, const MdlEyeSettings &edited);
 
 // mstudiomouth_t: the bone and direction studiorender lights Teeth materials with, and the flex driving them.
