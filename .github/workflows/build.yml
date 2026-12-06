@@ -18,6 +18,9 @@ permissions:
   contents: read
 
 env:
+  SCCACHE_GHA_ENABLED: "true"
+  CMAKE_C_COMPILER_LAUNCHER: sccache
+  CMAKE_CXX_COMPILER_LAUNCHER: sccache
   # studiomdl_repeat_test and path_utils_test are executables of ctest entries (repeat_process, path_utils)
   BUILD_TARGETS: studiomdl_v2 dmxconvert studiomdl_shared studiomdl_static smdl_api_tests api_c_host smdl_example_cube studiomdl_repeat_test path_utils_test
   # Critical: the C ABI and linking (api_exports exists on Linux only (nm -D); api_consumer configures and builds a
@@ -33,6 +36,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -87,6 +91,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Set up MSVC
         uses: ilammy/msvc-dev-cmd@v1
@@ -155,6 +160,7 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - uses: mozilla-actions/sccache-action@v0.0.11
 
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
@@ -226,6 +232,7 @@ jobs:
     container: quay.io/pypa/manylinux_2_28_x86_64
     steps:
       - uses: actions/checkout@v4
+      - uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Install Clang and Ninja
         run: |
@@ -290,6 +297,7 @@ jobs:
       CMAKE_OSX_DEPLOYMENT_TARGET: '14.0'
     steps:
       - uses: actions/checkout@v4
+      - uses: mozilla-actions/sccache-action@v0.0.11
 
       - name: Set up Python
         uses: actions/setup-python@v5
