@@ -57,6 +57,7 @@ GameFileSystem GameFileSystem::ForModel(std::string_view modelPath)
 // shortcut: a gameinfo.txt without FileSystem/SearchPaths ends the process (filesystem_init's Error); make its
 // errors recoverable if broken mods turn up.
 GameFileSystem::GameFileSystem(std::string_view modDir)
+    : m_hasGame(true)
 {
     static std::string mounted;
     const auto mod = AbsolutePath(modDir);
@@ -75,6 +76,8 @@ GameFileSystem::GameFileSystem(std::string_view modDir)
 
 std::vector<std::string> GameFileSystem::dirs() const
 {
+    if (!m_hasGame)
+        return {};
     const int length = g_pFullFileSystem->GetSearchPath(IBaseFileSystem::PathID::Game, false, nullptr, 0);
     std::string paths(length, '\0');
     g_pFullFileSystem->GetSearchPath(IBaseFileSystem::PathID::Game, false, paths.data(), length);
@@ -88,6 +91,8 @@ std::vector<std::string> GameFileSystem::dirs() const
 
 std::string GameFileSystem::Find(std::string_view relative) const
 {
+    if (!m_hasGame)
+        return {};
     // The engine filesystem collapses "dir//../name" (MDL texture names may climb out of $cdmaterials).
     std::string slashed(relative);
     vstd::paths::fix_slashes(slashed, '/');

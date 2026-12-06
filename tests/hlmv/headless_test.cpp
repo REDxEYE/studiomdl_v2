@@ -269,6 +269,19 @@ int main()
                       "changing camera units does not move Phong highlights");
             }
         }
+        auto asset = std::make_shared<hlmv::MaterialAsset>();
+        auto publish = [&](std::string text) {
+            asset->store(std::make_shared<const hlmv::MaterialContent>(std::move(text)));
+        };
+        publish(R"(UnlitGeneric { "$nocull" "1" "$color" "[0 1 0]" })");
+        host.loadMesh({.positions = positions, .normals = normals, .indices = indices, .materials = {"memory"},
+                       .materialAssets = {asset}});
+        Check(colors()[0][1] > 200, "in-memory material works without a game mount");
+        publish(R"(UnlitGeneric { "$nocull" "1" "$color" "[1 0 0]" })");
+        const auto red = colors();
+        Check(red[0][0] > 200 && red[0][1] < 40, "new material snapshot shows without model reload");
+        publish(R"(UnlitGeneric { "$nocull" "1" "$basetexture" "absent" })");
+        Check(colors() == red && !host.materials()[0].error.empty(), "a failed live asset rebuild retains the previous draw");
         saved.close();
         edited.close();
         std::error_code ignore;

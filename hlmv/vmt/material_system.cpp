@@ -6,6 +6,7 @@
 #include <format>
 #include <stdexcept>
 #include <map>
+#include <mutex>
 #include <print>
 #include <sstream>
 
@@ -19,8 +20,9 @@
 
 #include <filesystem>
 
-MaterialParams::MaterialParams(std::string vmtPath, KeyValues &kv, const GameFileSystem &files, TextureCache &textures)
-    : m_path(std::move(vmtPath)), m_kv(kv), m_files(files), m_cache(textures)
+MaterialParams::MaterialParams(std::string vmtPath, KeyValues &kv, const GameFileSystem &files, TextureCache &textures,
+                               const hlmv::TextureSnapshots &overrides)
+    : m_path(std::move(vmtPath)), m_kv(kv), m_files(files), m_cache(textures), m_overrides(overrides)
 {
 }
 
@@ -100,18 +102,33 @@ std::string MaterialParams::loadTexture(GlTexture &texture, std::string_view nam
 
 TextureCache::Texture MaterialParams::upload(GlTexture &slot, std::string_view name, bool srgb, bool opaqueAlpha, std::string &path)
 {
-    path = m_files.FindMaterial(std::string(name) + ".vtf");
+    const auto found = m_overrides.find(name);
+    auto asset = found == m_overrides.end() ? nullptr : found->second;
+    using Kind = hlmv::TextureContent::Kind;
+    if (asset && asset->kind == Kind::File)
+        path = asset->source;
+    else if (asset && (asset->kind == Kind::Vtf || asset->kind == Kind::Pixels))
+        path = name;
+    else
+        path = m_files.FindMaterial(std::string(asset ? std::string_view(asset->source) : name) + ".vtf");
     if (path.empty())
-        fail(std::format("could not find {}.vtf", name));
-    auto loaded = m_cache.load(path, slot.target(), srgb, opaqueAlpha);
+        fail(std::format("could not find {}.vtf", asset ? std::string_view(asset->source) : name));
+    if (asset && asset->kind == Kind::Pixels)
+        srgb = asset->srgb;
+    auto loaded = m_cache.load(path, slot.target(), srgb, opaqueAlpha, asset);
+    if (asset && asset->gameSize)
+        asset->gameSize->store((std::uint32_t(loaded.texture->width()) << 16) | std::uint32_t(loaded.texture->height()));
     m_shared.emplace_back(&slot, loaded.texture);
     return loaded;
 }
 
-TextureCache::Texture TextureCache::load(std::string_view path, GlTexture::Target target, bool srgb, bool opaqueAlpha)
+TextureCache::Texture TextureCache::load(std::string_view path, GlTexture::Target target, bool srgb, bool opaqueAlpha,
+                                          std::shared_ptr<const hlmv::TextureContent> content)
 {
     std::erase_if(m_entries, [](const auto &entry) { return entry.second.texture.expired(); });
-    const std::tuple<std::string, int, bool, bool> key{std::string(path), int(target), srgb, opaqueAlpha};
+    const bool memory = content && (content->kind == hlmv::TextureContent::Kind::Vtf ||
+                                    content->kind == hlmv::TextureContent::Kind::Pixels);
+    const auto key = std::tuple{memory ? std::string{} : std::string(path), int(target), srgb, opaqueAlpha, content};
     if (const auto it = m_entries.find(key); it != m_entries.end())
     {
         auto out = it->second.info;
@@ -119,12 +136,13 @@ TextureCache::Texture TextureCache::load(std::string_view path, GlTexture::Targe
         return out;
     }
     Texture out;
-    auto bytes = ReadAssetFile(path, 128 * 1024 * 1024);
+    std::string file;
+    const auto &bytes = content && content->bytes ? *content->bytes : (file = ReadAssetFile(path, 128 * 1024 * 1024));
     out.texture = std::make_shared<GlTexture>(target);
     out.flags = UploadVtf(*out.texture, path, bytes, srgb);
     out.frames = std::max(1, VtfFrameCount(bytes));
     if (out.frames > 1)
-        out.bytes = std::move(bytes);
+        out.bytes = file.empty() ? bytes : std::move(file);
     if (opaqueAlpha)
         out.texture->setOpaqueAlpha();
     auto &entry = m_entries[key];
@@ -225,6 +243,8 @@ void Material::BindTexture(GlTexture &texture, int unit)
 
 namespace
 {
+// The SDK's mounted search paths are shared by all viewer threads.
+std::mutex materialFilesystemMutex;
 // CMaterial's fallback blocks (cmaterial.cpp FindBuiltinFallbackBlock, then the shader's _DX9 fallback): the first
 // matching sub-block, named "<condition>" or "<shader>_<condition>", overrides the root parameters.
 // shortcut: fixed SFM hardware (dxlevel 95, no gpu_level/hdr/srgb blocks); make it per-game config with other games.
@@ -354,11 +374,12 @@ std::map<std::string, std::string> RootValues(KeyValues &kv)
 } // namespace
 
 MaterialSource ReadMaterialSource(std::string_view modelPath, std::string_view material, const std::vector<std::string> &searchPaths,
-                                  std::string_view vmtText)
+                                  const hlmv::MaterialContent *asset)
 {
-    const auto files = GameFileSystem::ForModel(modelPath);
+    const std::lock_guard lock(materialFilesystemMutex);
+    const auto files = modelPath.empty() ? GameFileSystem() : GameFileSystem::ForModel(modelPath);
     MaterialSource source;
-    auto [vmt, text] = MaterialFile(files, modelPath, material, searchPaths, vmtText);
+    auto [vmt, text] = asset ? std::pair{asset->path, asset->vmt} : MaterialFile(files, modelPath, material, searchPaths, {});
     source.vmt = std::move(vmt);
     KeyValues kv("material");
     ReadVmt(kv, files, source.vmt, text);
@@ -370,8 +391,27 @@ MaterialSource ReadMaterialSource(std::string_view modelPath, std::string_view m
     return source;
 }
 
+std::pair<std::string, std::string> ReadMaterialAsset(std::string_view modelPath, std::string_view material,
+                                                     const std::vector<std::string> &searchPaths)
+{
+    if (modelPath.empty())
+        return {};
+    const std::lock_guard lock(materialFilesystemMutex);
+    const auto files = GameFileSystem::ForModel(modelPath);
+    const auto path = MaterialFile(files, modelPath, material, searchPaths, "unused").first;
+    try
+    {
+        return {path, ReadAssetFile(path, 1024 * 1024)};
+    }
+    catch (const std::runtime_error &)
+    {
+        return {path, {}};
+    }
+}
+
 void SaveMaterialEdits(std::string_view modelPath, std::string_view vmtView, const MaterialEdits &edits, std::string_view vmtText)
 {
+    const std::lock_guard lock(materialFilesystemMutex);
     const std::string vmt(vmtView);
     const auto files = GameFileSystem::ForModel(modelPath);
     const auto text = vmtText.empty() ? ReadAssetFile(vmt, 1024 * 1024) : std::string(vmtText);
@@ -413,10 +453,12 @@ void SaveMaterialEdits(std::string_view modelPath, std::string_view vmtView, con
 
 std::unique_ptr<Material> LoadMaterial(const ShaderSet &shaders, std::string_view modelPath, std::string_view material,
                                        const std::vector<std::string> &searchPaths, TextureCache &textures, const MaterialEdits &edits,
-                                       std::string_view vmtText)
+                                       const hlmv::MaterialContent *asset, const hlmv::TextureSnapshots &overrides)
 {
-    const auto files = GameFileSystem::ForModel(modelPath);
-    const auto [vmt, text] = MaterialFile(files, modelPath, material, searchPaths, vmtText);
+    const std::lock_guard lock(materialFilesystemMutex);
+    const auto files = modelPath.empty() ? GameFileSystem() : GameFileSystem::ForModel(modelPath);
+    const auto [vmt, text] = asset ? std::pair{asset->path.empty() ? std::string(material) : asset->path, asset->vmt} :
+        MaterialFile(files, modelPath, material, searchPaths, {});
     KeyValues kv("material");
     ReadVmt(kv, files, vmt, text);
     for (const auto &[key, value] : edits)
@@ -431,7 +473,7 @@ std::unique_ptr<Material> LoadMaterial(const ShaderSet &shaders, std::string_vie
             }
     }
 
-    MaterialParams params(vmt, kv, files, textures);
+    MaterialParams params(vmt, kv, files, textures, overrides);
     auto out = shaders.CreateMaterial(params);
     out->shared = params.sharedTextures();
     // Frame variable each texture key is animated through.

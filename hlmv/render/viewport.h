@@ -12,6 +12,7 @@
 
 #include "mdl_mesh.h"
 #include "vmt_patch.h"
+#include "material_asset.h"
 
 // Per-frame numbers SFM's HLMV shows on the Model tab.
 struct ViewportStats
@@ -64,8 +65,7 @@ struct ViewportSettings
     int flexRevision = 0;       // bump after changing flexRaw
     // Materials tab: VMT parameter edits per MDL texture, rebuilt into the viewport's materials when the revision changes.
     std::vector<MaterialEdits> materialEdits;
-    // Per MDL texture: an inline VMT replacing the game's file (empty: the file); rebuilt with the same revision.
-    std::vector<std::string> materialVmts;
+    std::vector<std::shared_ptr<hlmv::MaterialAsset>> materialAssets; // live host bindings, indexed by MDL texture
     int materialRevision = 0;
     std::optional<ViewerLighting> hostLighting;
     // After each (re)build of MDL texture `index`'s material: its load error, or the VMT parameters its shader ignores.

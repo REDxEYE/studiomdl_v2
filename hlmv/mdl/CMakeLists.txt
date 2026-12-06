@@ -1,12 +1,14 @@
 add_library(hlmv_model STATIC
         ../asset_file.cpp
         ../render/render_math.cpp
+        ../vmt/vmt_patch.cpp
         mdl_flex.cpp
         mdl_mesh.cpp)
 target_include_directories(hlmv_model PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/..
         ${CMAKE_CURRENT_SOURCE_DIR}/../render
+        ${CMAKE_CURRENT_SOURCE_DIR}/../vmt
         ${PROJECT_SOURCE_DIR}/include)
 target_compile_definitions(hlmv_model PUBLIC STATIC_TIER0)
 target_link_libraries(hlmv_model PRIVATE mathlib filesystem_stdfile tier1 tier0)

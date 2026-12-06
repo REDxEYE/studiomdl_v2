@@ -18,6 +18,7 @@
 #include "render_math.h"
 #include "vmt_patch.h"
 #include "mdl_jiggle.h"
+#include "material_asset.h"
 
 class HeadlessViewer
 {
@@ -73,8 +74,9 @@ public:
         std::vector<std::string> materials;        // like MDL texture names, e.g. "models/props/crate"
         std::vector<std::string> materialPaths;    // like $cdmaterials; empty: {""}
         std::vector<MeshPart> parts;               // empty: every triangle with material 0
-        std::string gameDirectory;                 // mod directory (has gameinfo.txt); required with materials
+        std::string gameDirectory;                 // mod directory for game-relative materials and textures
         std::string name = "mesh";                 // the virtual model's file name, models/<name>.mdl
+        std::vector<std::shared_ptr<hlmv::MaterialAsset>> materialAssets; // optional parallel array; null selects the named game VMT
     };
 
     // `shaderDirectory`: SFM install, game or platform/shaders/fxc directory; needed for MDLs, not for plain meshes.
@@ -123,6 +125,8 @@ public:
     Material setMaterialParams(int index, const MaterialEdits &edits);
     Material setMaterialVmt(int index, std::string_view vmtText); // empty text: back to the game's file
     void saveMaterial(int index);
+    std::pair<std::string, std::string> materialSource(int index) const; // original path and unexpanded VMT text
+    Material setMaterial(int index, std::shared_ptr<hlmv::MaterialAsset> asset, bool rebuild = true);
 
     // Renders with the state set so far and starts an asynchronous readback; the future completes when the pixels
     // arrive. Rendering errors (e.g. no model loaded) complete it with an exception.

@@ -13,7 +13,6 @@ add_library(hlmv_render STATIC
         vmt/material_proxies.cpp
         vmt/material_system.cpp
         vmt/texture_upload.cpp
-        vmt/vmt_patch.cpp
         render/viewer_logic.cpp
         render/gl/hardware_flex.cpp
         render/gl/render_gl.cpp

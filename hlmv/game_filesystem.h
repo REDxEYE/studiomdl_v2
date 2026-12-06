@@ -16,11 +16,15 @@ public:
     // the model is not under a models/ folder.
     static GameFileSystem ForModel(std::string_view modelPath);
     explicit GameFileSystem(std::string_view modDir);
+    GameFileSystem() = default; // host-only material, without game search paths
 
     std::vector<std::string> dirs() const; // GAME search paths, in order
     // `relative` (e.g. "materials/x.vmt") through the GAME search paths; empty when absent.
     std::string Find(std::string_view relative) const;
     std::string FindMaterial(std::string_view relative) const; // Find("materials/" + relative)
+
+private:
+    bool m_hasGame = false;
 };
 
 std::string ResolveAssetPath(std::string_view path);

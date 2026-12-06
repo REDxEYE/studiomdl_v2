@@ -80,20 +80,43 @@ struct ModelRenderer::Impl
         reportMaterial(index, error);
     }
 
-    // Loads MDL texture `index`'s material with `edits` and the program it draws with; throws std::runtime_error.
-    std::unique_ptr<Material> loadMaterial(size_t index, const MaterialEdits &edits)
+    struct AppliedMaterial
     {
-        auto material = LoadMaterial(*m_shaders, m_modelPath, m_mesh.textures[index], m_mesh.materialPaths, m_textureCache, edits,
-                                     inlineVmt(index));
+        MaterialEdits edits;
+        std::shared_ptr<const hlmv::MaterialContent> asset;
+        hlmv::TextureSnapshots textures;
+    };
+
+    bool updateAsset(size_t index, AppliedMaterial &applied)
+    {
+        const auto &bindings = m_settings->materialAssets;
+        const auto asset = index < bindings.size() && bindings[index] ? bindings[index]->load() : nullptr;
+        bool changed = asset != applied.asset;
+        if (changed)
+        {
+            applied.asset = asset;
+            applied.textures.clear();
+        }
+        if (asset)
+            for (const auto &[token, texture] : asset->textures)
+            {
+                auto content = texture->load();
+                auto &previous = applied.textures[token];
+                changed |= previous != content;
+                previous = std::move(content);
+            }
+        return changed;
+    }
+
+    std::unique_ptr<Material> loadMaterial(size_t index, const AppliedMaterial &input)
+    {
+        auto material = LoadMaterial(*m_shaders, m_modelPath, m_mesh.textures[index], m_mesh.materialPaths, m_textureCache,
+                                     input.edits, input.asset.get(), input.textures);
         if (hlmv_gl::glGetError() != GL_NO_ERROR)
             throw std::runtime_error(m_mesh.textures[index] + ": OpenGL texture upload failed");
         return material;
     }
 
-    std::string_view inlineVmt(size_t index) const
-    {
-        return m_settings && index < m_settings->materialVmts.size() ? std::string_view(m_settings->materialVmts[index]) : std::string_view();
-    }
 
     unsigned lightCount() const
     {
@@ -136,33 +159,40 @@ struct ModelRenderer::Impl
             m_materialClock = Clock::now();
     }
 
-    // Materials tab edits and inline VMTs: rebuilds every material whose inputs changed; a failed rebuild keeps the
-    // previous material.
+    // An invalid live edit retains the previous successful material and program.
     void applyMaterialEdits()
     {
         static const MaterialEdits none;
         const auto &edits = m_settings->materialEdits;
-        m_appliedEdits.resize(m_materials.size());
+        bool rebuilt = false;
         for (size_t i = 0; i < m_materials.size(); ++i)
         {
-            auto wanted = std::pair{i < edits.size() ? edits[i] : none, std::string(inlineVmt(i))};
-            if (!m_materials[i] || wanted == m_appliedEdits[i])
+            if (!m_materials[i])
                 continue;
-            m_appliedEdits[i] = wanted;
+            auto &applied = m_appliedEdits[i];
+            const auto &wanted = i < edits.size() ? edits[i] : none;
+            const bool assetChanged = updateAsset(i, applied);
+            if (!assetChanged && wanted == applied.edits)
+                continue;
+            applied.edits = wanted;
             try
             {
-                auto material = loadMaterial(i, wanted.first);
+                auto material = loadMaterial(i, applied);
                 m_materialProgram[i] = programFor(*material);
                 m_materials[i] = std::move(material);
                 reportMaterial(i, {}, m_materials[i]->ignored);
+                rebuilt = true;
             }
             catch (const std::exception &error)
             {
                 reportMaterial(i, error.what());
             }
         }
-        m_cameraDirty = true; // a rebuilt material may use a new program without the camera rows
-        collectAnimatedMaterials();
+        if (rebuilt)
+        {
+            m_cameraDirty = true; // new programs need the camera rows
+            collectAnimatedMaterials();
+        }
     }
 
     void initialize()
@@ -219,6 +249,7 @@ struct ModelRenderer::Impl
             try
             {
                 m_materials.resize(m_mesh.textures.size());
+                m_appliedEdits.resize(m_materials.size());
                 // The viewer loads every skin family up front so the Skin choice never reloads; the probe needs only family 0.
                 const int families = m_settings && m_mesh.skinRefs ? int(m_mesh.skinTable.size()) / m_mesh.skinRefs : 1;
                 std::vector<int> used;
@@ -232,7 +263,10 @@ struct ModelRenderer::Impl
                         continue;
                     try
                     {
-                        material = loadMaterial(index, {});
+                        auto &input = m_appliedEdits[index];
+                        if (m_settings)
+                            updateAsset(index, input);
+                        material = loadMaterial(index, input);
                         const auto &base = material->Resolve(material->base);
                         std::fprintf(stderr, "Loaded material: %s base %d x %d\n", m_mesh.textures[index].c_str(), base.width(), base.height());
                         if (!material->ignored.empty())
@@ -1450,7 +1484,8 @@ struct ModelRenderer::Impl
             m_materialProgram.swap(programs);
             m_cameraDirty = true;
         }
-        if (m_settings && !m_shaderDirectory.empty() && m_materialRevision != m_settings->materialRevision)
+        if (m_settings && !m_shaderDirectory.empty() &&
+            (m_materialRevision != m_settings->materialRevision || !m_settings->materialAssets.empty()))
         {
             m_materialRevision = m_settings->materialRevision;
             applyMaterialEdits();
@@ -1638,7 +1673,7 @@ struct ModelRenderer::Impl
     TextureCache m_textureCache; // VTF uploads shared by m_materials, kept across Materials tab rebuilds
     std::vector<Material *> m_animatedMaterials; // owned by m_materials
     std::optional<Clock::time_point> m_materialClock;
-    std::vector<std::pair<MaterialEdits, std::string>> m_appliedEdits; // per MDL texture: edits, inline VMT built with
+    std::vector<AppliedMaterial> m_appliedEdits;
     int m_materialRevision = 0;                // ViewportSettings::materialRevision applied
 };
 ModelRenderer::ModelRenderer(Options options, MdlMesh mesh, ViewportSettings *settings)

@@ -20,6 +20,7 @@
 #include "gl/shader_api.h"
 #include "vmt_patch.h"
 #include "material_blend.h"
+#include "material_asset.h"
 
 class KeyValues;
 class MaterialProxies;
@@ -41,7 +42,8 @@ public:
     };
     // The VTF at `path` uploaded for `target`, sRGB or linear, alpha read as 1 when `opaqueAlpha` (needs
     // GlTexture::swizzleAvailable). Throws std::runtime_error with the path on failure.
-    Texture load(std::string_view path, GlTexture::Target target, bool srgb, bool opaqueAlpha);
+    Texture load(std::string_view path, GlTexture::Target target, bool srgb, bool opaqueAlpha,
+                 std::shared_ptr<const hlmv::TextureContent> content = {});
 
 private:
     struct Entry
@@ -49,7 +51,7 @@ private:
         std::weak_ptr<GlTexture> texture;
         Texture info; // texture member unset
     };
-    std::map<std::tuple<std::string, int, bool, bool>, Entry> m_entries;
+    std::map<std::tuple<std::string, int, bool, bool, std::shared_ptr<const hlmv::TextureContent>>, Entry> m_entries;
 };
 
 // What the renderer needs of every material; shader sets derive their parameter blocks from it.
@@ -99,7 +101,8 @@ public:
 class MaterialParams
 {
 public:
-    MaterialParams(std::string vmtPath, KeyValues &kv, const GameFileSystem &files, TextureCache &textures);
+    MaterialParams(std::string vmtPath, KeyValues &kv, const GameFileSystem &files, TextureCache &textures,
+                   const hlmv::TextureSnapshots &overrides);
 
     const std::string &path() const { return m_path; }
     std::string shaderName() const;
@@ -140,6 +143,7 @@ private:
     KeyValues &m_kv;
     const GameFileSystem &m_files;
     TextureCache &m_cache;
+    const hlmv::TextureSnapshots &m_overrides;
     std::vector<std::pair<const GlTexture *, std::shared_ptr<GlTexture>>> m_shared;
     TextureCache::Texture upload(GlTexture &slot, std::string_view name, bool srgb, bool opaqueAlpha, std::string &path);
     std::set<std::string> m_read;
@@ -148,22 +152,25 @@ private:
 
 // Finds `material` under the model's mounted game directories (MDL cdmaterials `searchPaths`, in order) and
 // builds it with `shaders`, with the Materials tab's `edits` applied over the VMT's parameters and its textures from
-// `textures`. A non-empty `vmtText` is an inline VMT used instead of the file (see ReadMaterialSource). Throws
-// std::runtime_error with the VMT or texture path on failure.
+// `textures`. An asset replaces the VMT and can supply its own textures. Throws std::runtime_error with the
+// VMT or texture path on failure.
 std::unique_ptr<Material> LoadMaterial(const ShaderSet &shaders, std::string_view modelPath, std::string_view material,
                                        const std::vector<std::string> &searchPaths, TextureCache &textures,
-                                       const MaterialEdits &edits = {}, std::string_view vmtText = {});
+                                       const MaterialEdits &edits = {}, const hlmv::MaterialContent *asset = nullptr,
+                                       const hlmv::TextureSnapshots &overrides = {});
 
 // What the Materials tab lists for a model material: the VMT LoadMaterial reads and its root parameters after patch
-// expansion and the fallback block, first occurrence of each name, in file order. With an inline `vmtText`, `vmt` is the
-// material's file if it exists, else where the first search path puts it in the model's mod.
+// expansion and the fallback block, first occurrence of each name, in file order.
 struct MaterialSource
 {
     std::string vmt, shader;
     std::vector<std::pair<std::string, std::string>> params;
 };
 MaterialSource ReadMaterialSource(std::string_view modelPath, std::string_view material, const std::vector<std::string> &searchPaths,
-                                  std::string_view vmtText = {});
+                                  const hlmv::MaterialContent *asset = nullptr);
+// Raw text, including unresolved Patch and fallback blocks. A missing VMT has empty text and a default save path.
+std::pair<std::string, std::string> ReadMaterialAsset(std::string_view modelPath, std::string_view material,
+                                                     const std::vector<std::string> &searchPaths);
 
 // Writes `edits` into `vmt` with PatchVmtText, keeping its layout; with an inline `vmtText` the edited inline VMT
 // replaces (or creates) the file. Throws std::runtime_error, leaving the file untouched, when the patched file would

@@ -534,7 +534,7 @@ struct HeadlessViewer::Impl
         renderer.reset();
         errors.clear();
         auto created = std::make_unique<ModelRenderer>(
-            ModelRenderer::Options{{}, {}, path, path.empty() ? std::string() : shaderDirectory}, std::move(mesh), &settings);
+            ModelRenderer::Options{{}, {}, path, mesh.textures.empty() ? std::string() : shaderDirectory}, std::move(mesh), &settings);
         gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
         created->initialize(&ResolveFrom, &*context);
         if (!errors.empty())
@@ -641,8 +641,10 @@ struct HeadlessViewer::Impl
         out.name = materialNames[index];
         try
         {
-            auto source = ReadMaterialSource(modelPath, out.name, materialPaths, vmtOf(index));
-            out.vmtText = vmtOf(index);
+            const auto asset = assetOf(index);
+            auto source = ReadMaterialSource(modelPath, out.name, materialPaths, asset.get());
+            if (asset)
+                out.vmtText = asset->vmt;
             out.vmt = std::move(source.vmt);
             out.shader = std::move(source.shader);
             out.params = std::move(source.params);
@@ -661,9 +663,10 @@ struct HeadlessViewer::Impl
         return out;
     }
 
-    std::string vmtOf(size_t index) const
+    std::shared_ptr<const hlmv::MaterialContent> assetOf(size_t index) const
     {
-        return index < settings.materialVmts.size() ? settings.materialVmts[index] : std::string();
+        const auto &assets = settings.materialAssets;
+        return index < assets.size() && assets[index] ? assets[index]->load() : nullptr;
     }
 
     // Applies material state changes now: the renderer rebuilds edited materials when it draws.
@@ -678,7 +681,7 @@ struct HeadlessViewer::Impl
     {
         originalJiggles.clear();
         settings.materialEdits.clear();
-        settings.materialVmts.clear();
+        settings.materialAssets.clear();
     }
 
     size_t materialIndex(int index) const
@@ -711,9 +714,14 @@ void HeadlessViewer::loadMesh(const Mesh &input)
         {
             if (d->shaderDirectory.empty())
                 throw std::invalid_argument("a mesh with materials needs the SFM shader directory");
-            if (input.gameDirectory.empty() || input.name.empty() || input.name.find_first_of("/\\") != std::string::npos)
-                throw std::invalid_argument("a mesh with materials needs a game directory and a plain file name");
-            path = vstd::paths::to_utf8((vstd::paths::to_fs(input.gameDirectory) / "models" / vstd::paths::to_fs(input.name + ".mdl")).lexically_normal());
+            if (!input.materialAssets.empty() && input.materialAssets.size() != mesh.textures.size())
+                throw std::invalid_argument("mesh material bindings must match the material slot count");
+            if (input.name.empty() || input.name.find_first_of("/\\") != std::string::npos)
+                throw std::invalid_argument("a mesh with materials needs a plain file name");
+            if (!input.gameDirectory.empty())
+                path = vstd::paths::to_utf8((vstd::paths::to_fs(input.gameDirectory) / "models" / vstd::paths::to_fs(input.name + ".mdl")).lexically_normal());
+            else if (input.materialAssets.empty() || std::ranges::any_of(input.materialAssets, [](const auto &asset) { return !asset; }))
+                throw std::invalid_argument("named mesh materials need a game directory");
         }
         auto &s = d->settings;
         s.animation.reset();
@@ -721,6 +729,7 @@ void HeadlessViewer::loadMesh(const Mesh &input)
         s.skin = 0;
         s.flexRaw.clear();
         d->resetModelState();
+        s.materialAssets = input.materialAssets;
         d->modelPath = path;
         d->materialNames = mesh.textures;
         d->materialPaths = mesh.materialPaths;
@@ -950,8 +959,15 @@ HeadlessViewer::Material HeadlessViewer::setMaterialVmt(int index, std::string_v
     return d->run([&] {
         const auto i = d->materialIndex(index);
         auto &s = d->settings;
-        s.materialVmts.resize(d->materialNames.size());
-        s.materialVmts[i] = vmtText;
+        s.materialAssets.resize(d->materialNames.size());
+        if (vmtText.empty())
+            s.materialAssets[i].reset();
+        else
+        {
+            auto [path, text] = ReadMaterialAsset(d->modelPath, d->materialNames[i], d->materialPaths);
+            s.materialAssets[i] = std::make_shared<hlmv::MaterialAsset>(
+                std::make_shared<hlmv::MaterialContent>(std::string(vmtText), std::move(path)));
+        }
         return d->rebuild(i);
     });
 }
@@ -960,10 +976,27 @@ void HeadlessViewer::saveMaterial(int index)
 {
     d->run([&] {
         const auto i = d->materialIndex(index);
-        const auto text = d->vmtOf(i);
-        const auto source = ReadMaterialSource(d->modelPath, d->materialNames[i], d->materialPaths, text);
+        const auto asset = d->assetOf(i);
+        const auto source = ReadMaterialSource(d->modelPath, d->materialNames[i], d->materialPaths, asset.get());
         static const MaterialEdits none;
-        SaveMaterialEdits(d->modelPath, source.vmt, i < d->settings.materialEdits.size() ? d->settings.materialEdits[i] : none, text);
+        SaveMaterialEdits(d->modelPath, source.vmt, i < d->settings.materialEdits.size() ? d->settings.materialEdits[i] : none,
+                          asset ? std::string_view(asset->vmt) : std::string_view());
+    });
+}
+
+std::pair<std::string, std::string> HeadlessViewer::materialSource(int index) const
+{
+    return d->run([&] { return ReadMaterialAsset(d->modelPath, d->materialNames[d->materialIndex(index)], d->materialPaths); });
+}
+
+HeadlessViewer::Material HeadlessViewer::setMaterial(int index, std::shared_ptr<hlmv::MaterialAsset> asset, bool rebuild)
+{
+    return d->run([&] {
+        const auto i = d->materialIndex(index);
+        auto &assets = d->settings.materialAssets;
+        assets.resize(d->materialNames.size());
+        assets[i] = std::move(asset);
+        return rebuild ? d->rebuild(i) : Material{};
     });
 }
 
