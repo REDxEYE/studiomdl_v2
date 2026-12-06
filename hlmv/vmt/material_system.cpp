@@ -136,8 +136,10 @@ TextureCache::Texture TextureCache::load(std::string_view path, GlTexture::Targe
         return out;
     }
     Texture out;
+    const auto fileSnapshot = content && content->kind == hlmv::TextureContent::Kind::File ? content->fileBytes() :
+                              content ? content->bytes : nullptr;
     std::string file;
-    const auto &bytes = content && content->bytes ? *content->bytes : (file = ReadAssetFile(path, 128 * 1024 * 1024));
+    const auto &bytes = fileSnapshot ? *fileSnapshot : (file = ReadAssetFile(path, 128 * 1024 * 1024));
     out.texture = std::make_shared<GlTexture>(target);
     out.flags = UploadVtf(*out.texture, path, bytes, srgb);
     out.frames = std::max(1, VtfFrameCount(bytes));

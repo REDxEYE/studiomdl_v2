@@ -1,4 +1,5 @@
 #include "game_filesystem.h"
+#include "material_asset.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -61,6 +62,17 @@ std::string ReadAssetFile(std::string_view path, std::int64_t limit)
     if (std::fread(bytes.data(), 1, size, file.get()) != size)
         ThrowAssetError(path, "incomplete read");
     return bytes;
+}
+
+std::shared_ptr<const std::string> hlmv::TextureContent::fileBytes() const
+{
+    auto cached = bytes ? bytes : lazyFile ? lazyFile->load() : nullptr;
+    if (cached)
+        return cached;
+    auto read = std::make_shared<const std::string>(ReadAssetFile(source, std::int64_t(1) << 30));
+    if (lazyFile && !lazyFile->compare_exchange_strong(cached, read))
+        return cached;
+    return read;
 }
 
 void WriteAssetFile(std::string_view path, std::string_view bytes)

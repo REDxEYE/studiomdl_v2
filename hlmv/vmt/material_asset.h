@@ -18,8 +18,11 @@ struct TextureContent
     bool srgb = false; // explicit sampling color space for Pixels
     int width = 0, height = 0;
     std::uint64_t revision = 0;
-    // Game textures can resolve to different files. These dimensions describe the most recent binding.
-    std::shared_ptr<std::atomic<std::uint32_t>> gameSize; // upper 16 bits: width; lower 16 bits: height
+    // Game textures can resolve to different files. Track the most recent binding's dimensions.
+    std::shared_ptr<std::atomic<std::uint32_t>> gameSize; // also fills size on first binding of a lazy file
+    std::shared_ptr<std::atomic<std::shared_ptr<const std::string>>> lazyFile;
+
+    std::shared_ptr<const std::string> fileBytes() const; // for Kind::File only
 };
 using TextureAsset = std::atomic<std::shared_ptr<const TextureContent>>;
 
