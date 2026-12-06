@@ -66,13 +66,15 @@ std::string ReadAssetFile(std::string_view path, std::int64_t limit)
 
 std::shared_ptr<const std::string> hlmv::TextureContent::fileBytes() const
 {
-    auto cached = bytes ? bytes : lazyFile ? lazyFile->load() : nullptr;
-    if (cached)
-        return cached;
-    auto read = std::make_shared<const std::string>(ReadAssetFile(source, std::int64_t(1) << 30));
-    if (lazyFile && !lazyFile->compare_exchange_strong(cached, read))
-        return cached;
-    return read;
+    if (bytes)
+        return bytes;
+    const auto read = [&] { return std::make_shared<const std::string>(ReadAssetFile(source, std::int64_t(1) << 30)); };
+    if (!lazyFile)
+        return read();
+    const std::lock_guard lock(lazyFile->mutex);
+    if (!lazyFile->bytes)
+        lazyFile->bytes = read();
+    return lazyFile->bytes;
 }
 
 void WriteAssetFile(std::string_view path, std::string_view bytes)
