@@ -656,12 +656,8 @@ struct ModelRenderer::Impl
                                      (MatrixGetRowAsVector4D(clip, 2) + MatrixGetRowAsVector4D(clip, 3)) * 0.5f,
                                      MatrixGetRowAsVector4D(clip, 3)};
             uploadClipRows(rows);
-            const auto &v = m_hostCamera->view;
-            // Rigid view: eye = -R^T t
-            m_eye = -Vector(v[0][0] * v[0][3] + v[1][0] * v[1][3] + v[2][0] * v[2][3],
-                            v[0][1] * v[0][3] + v[1][1] * v[1][3] + v[2][1] * v[2][3],
-                            v[0][2] * v[0][3] + v[1][2] * v[1][3] + v[2][2] * v[2][3]);
-            m_view = v.As3x4();
+            m_eye = m_hostCamera->eye;
+            m_view = m_hostCamera->view.As3x4();
             return;
         }
         const auto radius = m_mesh.radius;
@@ -1608,7 +1604,7 @@ struct ModelRenderer::Impl
     bool m_checker;
     ViewportSettings *m_settings;
     bool m_ready = false;
-    struct HostCamera { VMatrix view, projection; };
+    struct HostCamera { VMatrix view, projection; Vector eye; };
     std::optional<HostCamera> m_hostCamera;
     bool m_hostPose = false;
     std::vector<matrix3x4_t> m_jiggleInput;
@@ -1702,7 +1698,14 @@ bool ModelRenderer::wheel(float delta) { return d->wheel(delta); }
 void ModelRenderer::setCamera(float yaw, float pitch, float zoom, Vector pan) { d->setCamera(yaw, pitch, zoom, pan); }
 void ModelRenderer::setViewProjection(const VMatrix &view, const VMatrix &projection)
 {
-    d->m_hostCamera = Impl::HostCamera{view, projection};
+    // A host view can include the model's unit conversion, so its inverse is not its transpose.
+    VMatrix inverse;
+    if (!view.InverseGeneral(inverse))
+        throw std::invalid_argument("host view matrix must be invertible");
+    const Vector eye = inverse.GetTranslation();
+    if (!eye.IsValid())
+        throw std::invalid_argument("host view matrix must have a finite eye position");
+    d->m_hostCamera = Impl::HostCamera{view, projection, eye};
     d->m_cameraDirty = true;
 }
 void ModelRenderer::setPose(std::span<const matrix3x4_t> boneToModel, bool jiggle) { d->setPose(boneToModel, jiggle); }

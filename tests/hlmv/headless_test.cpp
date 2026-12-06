@@ -245,6 +245,29 @@ int main()
             host.setLights({}, {0, 0, 0});
             const auto none = colors()[0];
             Check(none[0] < 4 && none[1] < 4 && none[2] < 4, "lit VMT switches from four lights to zero");
+            if (*phong == '1')
+            {
+                const auto view = LookAt({0, -60, 0}, {0, 0, 0}, {0, 0, 1});
+                const auto projection = Perspective(0.8f, 96.f / 64.f, 1, 200);
+                host.setMaterialParams(0, {{"$phongfresnelranges", "[1 1 1]"}, {"$phongboost", "2"},
+                                           {"$phongexponent", "16"}});
+                host.setLight({0, 1, 0}, {0.2f, 0.2f, 0.2f}, {0, 0, 0});
+                host.setViewProjection(view, projection);
+                const auto original = host.requestFrame(true).get();
+                auto scaledView = view, scaledProjection = projection;
+                for (int row = 0; row < 4; ++row)
+                    for (int col = 0; col < 4; ++col)
+                    {
+                        if (row < 3)
+                            scaledView[row][col] /= 32;
+                        if (col < 3)
+                            scaledProjection[row][col] *= 32;
+                    }
+                host.setViewProjection(scaledView, scaledProjection);
+                const auto scaled = host.requestFrame(true).get();
+                Check(original.rgba == scaled.rgba && original.depth == scaled.depth,
+                      "changing camera units does not move Phong highlights");
+            }
         }
         saved.close();
         edited.close();

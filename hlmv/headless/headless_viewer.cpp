@@ -778,9 +778,9 @@ void HeadlessViewer::setOrbitCamera(float yaw, float pitch, float zoom, const Ve
 void HeadlessViewer::setViewProjection(const VMatrix &view, const VMatrix &projection)
 {
     d->run([&] {
-        d->view = std::pair{view, projection};
         if (d->renderer)
             d->renderer->setViewProjection(view, projection);
+        d->view = std::pair{view, projection};
     });
 }
 
