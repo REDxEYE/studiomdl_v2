@@ -1,5 +1,6 @@
 #include "game_filesystem.h"
 
+#include <algorithm>
 #include <filesystem>
 
 #include "filesystem.h"
@@ -51,14 +52,15 @@ GameFileSystem GameFileSystem::ForModel(std::string_view modelPath)
 }
 
 // Mounts the SDK filesystem's GAME paths like the engine: SFM runs -game usermod, whose gameinfo.txt mounts every mod,
-// so its usermod/gameinfo.txt wins over the model's own mod. Remounts only when the mod changes.
+// so its usermod/gameinfo.txt wins over the model's own mod. Remounts when the mod changes or the shared filesystem no
+// longer has it (an in-process compile resets the search paths).
 // shortcut: a gameinfo.txt without FileSystem/SearchPaths ends the process (filesystem_init's Error); make its
 // errors recoverable if broken mods turn up.
 GameFileSystem::GameFileSystem(std::string_view modDir)
 {
     static std::string mounted;
     const auto mod = AbsolutePath(modDir);
-    if (mod == mounted)
+    if (mod == mounted && std::ranges::any_of(dirs(), [&](const std::string &dir) { return AbsolutePath(dir) == mod; }))
         return;
     const auto root = Parent(mod);
     const auto usermod = vstd::paths::join(root, "usermod");

@@ -1,3 +1,6 @@
+#include "filesystem.h"
+#include "game_filesystem.h"
+#include "interfaces/interfaces.h"
 #include "material_system.h"
 #include "tier1/keyvalues.h"
 #include "tier1_v2/path_utils.hpp"
@@ -104,4 +107,11 @@ int main()
         rejected = true;
     }
     Check(rejected && Contents(patched) == patchText, "sync wrote an edit the base VMT's fallback block overrides");
+
+    // A model of the mounted mod still finds its VMTs after something else reset the shared search paths (an
+    // in-process compile does).
+    Check(!GameFileSystem::ForModel(model).FindMaterial("plain.vmt").empty(), "mounted mod does not find its VMT");
+    g_pFullFileSystem->RemoveAllSearchPaths();
+    Check(!GameFileSystem::ForModel(model).FindMaterial("plain.vmt").empty(),
+          "same mod was not remounted after its search paths were removed");
 }
