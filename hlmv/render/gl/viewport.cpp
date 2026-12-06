@@ -1737,9 +1737,12 @@ void ModelRenderer::setViewProjection(const VMatrix &view, const VMatrix &projec
     VMatrix inverse;
     if (!view.InverseGeneral(inverse))
         throw std::invalid_argument("host view matrix must be invertible");
-    const Vector eye = inverse.GetTranslation();
+    Vector eye = inverse.GetTranslation();
     if (!eye.IsValid())
         throw std::invalid_argument("host view matrix must have a finite eye position");
+    // SFM shaders take eye vectors from a camera position; parallel orthographic rays need a distant eye behind the view.
+    if (projection[3][0] == 0 && projection[3][1] == 0 && projection[3][2] == 0)
+        eye += Vector(inverse[0][2], inverse[1][2], inverse[2][2]).Normalized() * (std::max(d->m_mesh.radius, 1.f) * 1000);
     d->m_hostCamera = Impl::HostCamera{view, projection, eye};
     d->m_cameraDirty = true;
 }

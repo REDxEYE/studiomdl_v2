@@ -267,6 +267,16 @@ int main()
                 const auto scaled = host.requestFrame(true).get();
                 Check(original.rgba == scaled.rgba && original.depth == scaled.depth,
                       "changing camera units does not move Phong highlights");
+                // Orthographic view rays are parallel: moving the camera along its axis must not move highlights
+                const auto ortho = VMatrix(2.f / 48, 0, 0, 0, 0, 2.f / 32, 0, 0, 0, 0, -2.f / 399, -401.f / 399, 0, 0, 0, 1);
+                host.setViewProjection(LookAt({0, -30, 0}, {0, 0, 0}, {0, 0, 1}), ortho);
+                const auto near = host.requestFrame().get();
+                host.setViewProjection(LookAt({0, -150, 0}, {0, 0, 0}, {0, 0, 1}), ortho);
+                const auto far = host.requestFrame().get();
+                int worst = 0;
+                for (size_t i = 0; i < near.rgba.size(); ++i)
+                    worst = std::max(worst, std::abs(int(near.rgba[i]) - int(far.rgba[i])));
+                Check(worst <= 2, "orthographic camera distance does not move Phong highlights");
             }
         }
         auto asset = std::make_shared<hlmv::MaterialAsset>();
