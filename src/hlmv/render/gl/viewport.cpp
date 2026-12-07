@@ -218,6 +218,9 @@ struct ModelRenderer::Impl
                 SkinVertices(m_mesh, m_mesh.vertices, m_pose, m_skinnedVertices);
                 FrameVertices(m_mesh, m_skinnedVertices);
             }
+            if (const auto &orbit = m_pendingOrbit)
+                setCamera(orbit->yaw, orbit->pitch, orbit->zoom * (orbit->radius / m_mesh.radius),
+                          orbit->pan + (orbit->center - m_mesh.center));
             const auto &vertices = skinned ? m_skinnedVertices : m_mesh.vertices;
             const auto &indices = m_mesh.indices; // kept to list the selected submodels' vertices for normal overlays
             if (skinned || !m_mesh.flex.flexes.empty())
@@ -1154,6 +1157,7 @@ struct ModelRenderer::Impl
         if (std::isnormal(zoom))
             m_zoom = zoom;
         m_pan = pan;
+        m_pendingOrbit.reset();
         m_hostCamera.reset();
         m_cameraDirty = true;
     }
@@ -1653,6 +1657,8 @@ struct ModelRenderer::Impl
     float m_fov = defaultFov;
     Vector m_lightDirection{-1, 0, 0}; // HLMV default lightrot (0, 180, 0).
     Vector m_pan{0, 0, 0};
+    struct OrbitSnapshot { float yaw, pitch, zoom, radius; Vector pan, center; };
+    std::optional<OrbitSnapshot> m_pendingOrbit; // Apply after the new mesh's initial pose bounds are known.
     VMatrix m_mvp{g_MatrixIdentity};
     matrix3x4_t m_view = g_MatrixIdentity; // model to camera; jiggle bones treat camera motion as model motion, like upstream
     Vector m_eye{0, 0, 0};                   // camera position in model space
@@ -1731,6 +1737,12 @@ bool ModelRenderer::dragRotation(float dx, float dy) { return d->dragRotation(dx
 void ModelRenderer::endRotation() { d->endRotation(); }
 bool ModelRenderer::wheel(float delta) { return d->wheel(delta); }
 void ModelRenderer::setCamera(float yaw, float pitch, float zoom, Vector pan) { d->setCamera(yaw, pitch, zoom, pan); }
+void ModelRenderer::inheritOrbitCamera(const ModelRenderer &previous)
+{
+    const auto &old = *previous.d;
+    d->m_pendingOrbit = old.m_pendingOrbit.value_or(
+        Impl::OrbitSnapshot{old.m_yaw, old.m_pitch, old.m_zoom, old.m_mesh.radius, old.m_pan, old.m_mesh.center});
+}
 void ModelRenderer::setViewProjection(const VMatrix &view, const VMatrix &projection)
 {
     // A host view can include the model's unit conversion, so its inverse is not its transpose.

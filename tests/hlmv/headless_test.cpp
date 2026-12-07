@@ -122,6 +122,13 @@ int main()
     const int orbitCoverage = Coverage(frame);
     Check(orbitCoverage > 96 * 64 / 20 && orbitCoverage < 96 * 64 * 3 / 4, "orbit camera frames the cube");
 
+    viewer->setOrbitCamera(0.3f, 0.45f, 1.4f, {2, -3, 1});
+    const auto moved = viewer->requestFrame(true).get();
+    viewer->loadMesh({.positions = cube.positions, .normals = cube.normals, .indices = cube.indices});
+    const auto reloaded = viewer->requestFrame(true).get();
+    Check(moved.rgba != frame.rgba && reloaded.rgba == moved.rgba && reloaded.depth == moved.depth,
+          "reloading a mesh preserves the moved orbit camera");
+
     // Host camera looking down -Y at the cube from 60 units: the front face (normal -Y) fills the center
     viewer->setViewProjection(LookAt({0, -60, 5}, {0, 0, 5}, {0, 0, 1}), Perspective(0.8f, 96.f / 64.f, 1, 200));
     viewer->setLight({0, 1, 0}, {1, 1, 1}, {0, 0, 0}); // travelling +Y: hits the -Y face head on
@@ -322,13 +329,19 @@ int main()
         }
         Check(visible >= 0, "a material edit changes the frame");
         Check(model.requestFrame().get().rgba == base.rgba, "clearing edits restores the frame");
+        model.setOrbitCamera(0.4f, 0.25f, 1.3f, {2, -3, 1});
+        const auto movedMdl = model.requestFrame(true).get();
+        model.loadModel(mdl);
+        const auto reloadedMdl = model.requestFrame(true).get();
+        Check(movedMdl.rgba != base.rgba && reloadedMdl.rgba == movedMdl.rgba && reloadedMdl.depth == movedMdl.depth,
+              "reloading an MDL preserves the orbit camera after fitting its initial pose");
         if (!info.controllers.empty())
         {
             std::vector<float> values;
             for (const auto &controller : info.controllers)
                 values.push_back(controller.max);
             model.setFlexControllers(values);
-            Check(model.requestFrame().get().rgba != base.rgba, "flex controllers change the frame");
+            Check(model.requestFrame().get().rgba != movedMdl.rgba, "flex controllers change the frame");
         }
         std::fprintf(stderr, "MDL: %d covered pixels, %zu materials, %zu controllers\n", covered, materials.size(),
                      info.controllers.size());

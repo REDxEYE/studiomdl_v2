@@ -176,6 +176,8 @@ public:
         };
         scene->renderer = std::make_unique<ModelRenderer>(
             ModelRenderer::Options{.modelPath = path, .shaderDirectory = shaders}, std::move(mesh), &scene->settings);
+        if (m_scene)
+            scene->renderer->inheritOrbitCamera(*m_scene->renderer);
         scene->renderer->initialize(ResolveGL, nullptr);
         scene->settings.reportError = {};
         scene->settings.reportMaterial = {};

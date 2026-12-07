@@ -531,10 +531,12 @@ struct HeadlessViewer::Impl
 
     void install(MdlMesh mesh, const std::string &path)
     {
-        renderer.reset();
         errors.clear();
         auto created = std::make_unique<ModelRenderer>(
             ModelRenderer::Options{{}, {}, path, mesh.textures.empty() ? std::string() : shaderDirectory}, std::move(mesh), &settings);
+        if (renderer && !view)
+            created->inheritOrbitCamera(*renderer);
+        renderer.reset();
         gl.glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
         created->initialize(&ResolveFrom, &*context);
         if (!errors.empty())

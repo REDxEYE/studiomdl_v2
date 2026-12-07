@@ -210,7 +210,10 @@ QJsonObject IpcViewer::Load(const QString &path)
         controllers.append(ToQt(controller.name));
     const int eyeballs = int(mesh.eyes.eyeballs.size());
 
-    m_viewport = CreateSfmVcsViewport(m_shaderDirectory, path, std::move(mesh), false, m_settings);
+    auto next = CreateSfmVcsViewport(m_shaderDirectory, path, std::move(mesh), false, m_settings);
+    if (m_viewport)
+        next->renderer().inheritOrbitCamera(m_viewport->renderer());
+    m_viewport = std::move(next);
     m_viewport->resize(m_size);
     m_viewport->show();
     return Ok({{"sequences", sequences}, {"flexControllers", controllers},

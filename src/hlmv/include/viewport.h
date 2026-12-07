@@ -131,6 +131,8 @@ public:
     bool wheel(float angleDelta);
     // Yaw and pitch are radians, pan is in model units.
     void setCamera(float yaw, float pitch, float zoom, Vector pan);
+    // Keep the orbit target and distance in model units when replacing the mesh.
+    void inheritOrbitCamera(const ModelRenderer &previous);
     ViewportInspection::Camera camera() const;
     // Host camera, replacing the orbit camera until the next setCamera: OpenGL-convention view (model to eye) and
     // projection (clip depth -1..1) matrices in model units.

@@ -260,6 +260,8 @@ bool MDLViewer::LoadModelFile(const QString &path)
         });
         d_cpl->OnLoadModel(mesh, path);
         auto next = CreateSfmVcsViewport(m_shaderDirectory, path, std::move(mesh), m_check, m_settings);
+        if (m_viewport)
+            next->renderer().inheritOrbitCamera(m_viewport->renderer());
         auto *previousViewport = d_MatSysWindow->findChild<QOpenGLWidget *>(Qt::FindDirectChildrenOnly);
         m_viewport = next.release();
         m_viewport->setParent(d_MatSysWindow);
