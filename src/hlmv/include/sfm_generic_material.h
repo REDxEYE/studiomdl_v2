@@ -423,7 +423,7 @@ inline EyeSetup BuildEyeSetup(auto &params, bool refract, unsigned lightCount)
         combo.vs = "eyes_vs30";
         combo.ps = "eyes_ps30";
         combo.vsStatic = StaticComboId(combo.vs, {{"HALFLAMBERT", halfLambert}, {"DOPIXELFOG", 1}});
-        combo.vsDynamic = lightCount ? eyesVsDynamicLight : 0;
+        combo.vsDynamic = eyesVsDynamicLight; // Keep vertex lighting active for the ambient cube even with no local lights.
         return out;
     }
     out.lightwarp = params.has("$lightwarptexture");
