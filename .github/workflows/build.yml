@@ -77,7 +77,7 @@ jobs:
           cp build/api/studiomdl.lib dist/lib/
           find build -name '*.lib' -not -path 'build/api/studiomdl.lib' -not -path '*/CMakeFiles/*' \
             -not -path 'build/consumer_build/*' -exec cp {} dist/lib/ \;
-          cp -r api/include/studiomdl dist/include/
+          cp -r build/api/include/studiomdl dist/include/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -275,7 +275,7 @@ jobs:
           cp build/libstudiomdl.so dist/lib/
           # libstudiomdl.a and the bundled static libraries it links
           find build -name '*.a' -not -path '*/CMakeFiles/*' -not -path 'build/consumer_build/*' -exec cp {} dist/lib/ \;
-          cp -r api/include/studiomdl dist/include/
+          cp -r build/api/include/studiomdl dist/include/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -336,7 +336,7 @@ jobs:
           lipo -info dist/bin/studiomdl_v2 dist/lib/libstudiomdl.dylib
           # libstudiomdl.a and the bundled static libraries it links
           find build -name '*.a' -not -path '*/CMakeFiles/*' -not -path 'build/consumer_build/*' -exec cp {} dist/lib/ \;
-          cp -r api/include/studiomdl dist/include/
+          cp -r build/api/include/studiomdl dist/include/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

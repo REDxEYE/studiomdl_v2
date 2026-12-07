@@ -22,7 +22,7 @@ set(CMAKE_CXX_STANDARD 23)
 if (PROJECT_IS_TOP_LEVEL)
     set(CMAKE_EXPORT_COMPILE_COMMANDS ON)  # for clang-tidy / clangd
 endif ()
-# Every static library is also linked into the studiomdl shared library (studiomdl/CMakeLists.txt): position
+# Every static library is also linked into the studiomdl shared library (src/studiomdl/CMakeLists.txt): position
 # independent code, and symbols hidden unless exported explicitly
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
@@ -97,75 +97,44 @@ if (NOT MSVC)
     add_compile_options(-ffp-contract=off)
 endif ()
 
-add_subdirectory(libs/appframework)
-# meshoptimizer: only optimizeVertexCache is used (libs/meshoptimizer is a vendored subset of 1.3). A host project that
+add_subdirectory(src/libs/appframework)
+# meshoptimizer: only optimizeVertexCache is used (src/libs/meshoptimizer is a vendored subset of 1.3). A host project that
 # already has the target (pylib fetches 1.2: same function, same signature, same vcacheoptimizer.cpp) keeps its own, as
 # long as it is declared before this directory.
 if (NOT TARGET meshoptimizer)
-    add_subdirectory(libs/meshoptimizer)
+    add_subdirectory(src/libs/meshoptimizer)
 endif ()
-add_subdirectory(libs/tier0)
-add_subdirectory(libs/tier1)
-add_subdirectory(libs/tier2)
-add_subdirectory(libs/vstdlib)
-add_subdirectory(libs/mathlib)
-add_subdirectory(libs/datamodel)
-add_subdirectory(libs/movieobjects)
-add_subdirectory(libs/mdlobjects)
-add_subdirectory(libs/dmserializers)
-add_subdirectory(libs/utils)
-add_subdirectory(libs/bonesetup)
-add_subdirectory(libs/filesystem)
-add_subdirectory(libs/vphys_lite)
-add_subdirectory(studiomdl)
-add_subdirectory(api)
+add_subdirectory(src/libs/tier0)
+add_subdirectory(src/libs/tier1)
+add_subdirectory(src/libs/tier2)
+add_subdirectory(src/libs/vstdlib)
+add_subdirectory(src/libs/mathlib)
+add_subdirectory(src/libs/datamodel)
+add_subdirectory(src/libs/movieobjects)
+add_subdirectory(src/libs/mdlobjects)
+add_subdirectory(src/libs/dmserializers)
+add_subdirectory(src/libs/utils)
+add_subdirectory(src/libs/bonesetup)
+add_subdirectory(src/libs/filesystem)
+add_subdirectory(src/libs/vphys_lite)
+add_subdirectory(src/studiomdl)
 
-# dmxconvert and the studiomdl_v2 executable (studiomdl/CMakeLists.txt) are the command line tools
+# dmxconvert and the studiomdl_v2 executable are the command line tools
 if (STUDIOMDL_BUILD_CLI OR STUDIOMDL_BUILD_HLMV OR STUDIOMDL_BUILD_HLMV_WX OR STUDIOMDL_BUILD_SFM_GL_PROBE
     OR STUDIOMDL_BUILD_COMPILED_PREVIEW OR STUDIOMDL_BUILD_HEADLESS_VIEWER)
     find_package(LibLZMA)
     if (LibLZMA_FOUND)
-        add_subdirectory(libs/togl)
+        add_subdirectory(src/libs/togl)
     endif ()
 endif ()
 
 if (STUDIOMDL_BUILD_CLI)
-    add_executable(dmxconvert
-            dmxconvert/dmxconvert.cpp
-            studiomdl/filesystem_init.cpp
-            studiomdl/studiomdl_errors.cpp
-            studiomdl/studiomdl_helpers.cpp
-            include/studiomdl/studiomdl_helpers.hpp
-            studiomdl/processing.cpp
-            include/studiomdl/processing.hpp
-    )
+    add_subdirectory(src/dmxconvert)
 
-    set_property(TARGET dmxconvert APPEND_STRING PROPERTY COMPILE_FLAGS)
-    target_compile_definitions(dmxconvert PRIVATE -DSTATIC_TIER0)
-    target_include_directories(dmxconvert PUBLIC include)
-    target_link_libraries(dmxconvert PRIVATE
-            tier0
-            tier1
-            tier2
-            appframework
-            datamodel
-            dmserializers
-            mathlib
-            filesystem_stdio_v2_static
-    )
-    if (MINGW)
-        # studiomdl_errors.cpp uses std::print, see studiomdl_v2 above
-        target_link_libraries(dmxconvert PRIVATE stdc++exp)
-    endif ()
-
-    # vcs2glsl: translates the shaders in .vcs files to GLSL with the CS:GO togl translator (libs/togl). The .vcs
+    # vcs2glsl: translates the shaders in .vcs files to GLSL with the CS:GO togl translator (src/libs/togl). The .vcs
     # blocks are LZMA compressed, so it needs liblzma (xz)
     if (LibLZMA_FOUND)
-        add_executable(vcs2glsl vcs2glsl/vcs2glsl.cpp)
-        target_link_libraries(vcs2glsl PRIVATE togl_translator)
-        if (MINGW)
-            target_link_libraries(vcs2glsl PRIVATE stdc++exp)
-        endif ()
+        add_subdirectory(src/vcs2glsl)
     else ()
         message(STATUS "liblzma not found: vcs2glsl is not built")
     endif ()
@@ -179,14 +148,14 @@ if (STUDIOMDL_BUILD_TESTS)
 endif ()
 
 if (STUDIOMDL_BUILD_COMPILED_PREVIEW)
-    add_subdirectory(hlmv/mdl)
+    add_subdirectory(src/hlmv/mdl hlmv/mdl)
 endif ()
 
 if (STUDIOMDL_BUILD_SFM_GL_PROBE OR STUDIOMDL_BUILD_HLMV OR STUDIOMDL_BUILD_HLMV_WX OR STUDIOMDL_BUILD_TESTS
     OR STUDIOMDL_BUILD_HEADLESS_VIEWER)
     find_package(OpenGL QUIET)
     if (OpenGL_FOUND AND TARGET togl_translator)
-        add_subdirectory(hlmv)
+        add_subdirectory(src/hlmv hlmv)
     elseif (STUDIOMDL_BUILD_HLMV_WX)
         message(FATAL_ERROR "The wxWidgets HLMV needs OpenGL and liblzma")
     elseif (STUDIOMDL_BUILD_SFM_GL_PROBE OR STUDIOMDL_BUILD_HLMV)

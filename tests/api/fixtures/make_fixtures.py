@@ -1735,7 +1735,7 @@ $sequence "wiggle" "src/anims/chain_idle.smd" fps 30 loop
     write_file("src/anims/face_idle.smd", face_idle(6))
     # The model-wide lines (localvar, mouth, flexcontroller, %rules) close the last $model block: the builder applies
     # the options of every mesh first, then the model's local variables, mouths, controllers and rules, so the flex
-    # numbers come out the same (api/src/apply_flex.cpp).
+    # numbers come out the same (src/studiomdl/api/apply/apply_flex.cpp).
     qc_file("flex", "Old-style VTA flexes (flexfile/defaultflex/flex/flexpair/flexcontroller/rules/localvar), eyeballs, eyelids, mouth", '''
 $surfaceprop "flesh"
 

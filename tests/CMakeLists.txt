@@ -6,13 +6,13 @@ add_custom_command(
         OUTPUT ${CLAMP_SPLIT_GEN}/class_decl.inc ${CLAMP_SPLIT_GEN}/clamped_impl.inc ${CLAMP_SPLIT_GEN}/clamp_fn.inc
         COMMAND ${CMAKE_COMMAND} -E make_directory ${CLAMP_SPLIT_GEN}
         COMMAND ${CMAKE_COMMAND}
-                -DSRC_DIR=${PROJECT_SOURCE_DIR}/studiomdl
-                -DHDR=${PROJECT_SOURCE_DIR}/include/studiomdl/studiomdl.h
+                -DSRC_DIR=${PROJECT_SOURCE_DIR}/src/studiomdl
+                -DHDR=${PROJECT_SOURCE_DIR}/src/studiomdl/include/studiomdl/studiomdl.h
                 -DOUT_DIR=${CLAMP_SPLIT_GEN}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/clamp_split/extract.cmake
         DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/clamp_split/extract.cmake
-                ${PROJECT_SOURCE_DIR}/studiomdl/studiomdl.cpp
-                ${PROJECT_SOURCE_DIR}/include/studiomdl/studiomdl.h
+                ${PROJECT_SOURCE_DIR}/src/studiomdl/studiomdl.cpp
+                ${PROJECT_SOURCE_DIR}/src/studiomdl/include/studiomdl/studiomdl.h
         COMMENT "Extracting clamp code for the clamp_split test")
 
 add_executable(clamp_split_test
@@ -67,8 +67,9 @@ if (TARGET hlmv_render)
     foreach (test IN ITEMS render_math material_proxies vmt_patch mdl_jiggle mdl_eyes)
         add_executable(hlmv_${test}_test hlmv/${test}_test.cpp)
         target_link_libraries(hlmv_${test}_test PRIVATE hlmv_render)
+        target_include_directories(hlmv_${test}_test PRIVATE ${PROJECT_SOURCE_DIR}/src/hlmv/include)
         if (NOT test STREQUAL "mdl_jiggle") # defines its own MdlErrorV
-            target_sources(hlmv_${test}_test PRIVATE ${PROJECT_SOURCE_DIR}/hlmv/standalone_hooks.cpp)
+            target_sources(hlmv_${test}_test PRIVATE ${PROJECT_SOURCE_DIR}/src/hlmv/standalone_hooks.cpp)
         endif ()
         add_test(NAME hlmv_${test} COMMAND hlmv_${test}_test)
     endforeach ()
@@ -84,7 +85,7 @@ endif ()
 
 # Needs an EGL/WGL capable driver; exits 77 (skipped) without one.
 if (TARGET hlmv_headless)
-    add_executable(hlmv_headless_test hlmv/headless_test.cpp ${PROJECT_SOURCE_DIR}/hlmv/standalone_hooks.cpp)
+    add_executable(hlmv_headless_test hlmv/headless_test.cpp ${PROJECT_SOURCE_DIR}/src/hlmv/standalone_hooks.cpp)
     target_link_libraries(hlmv_headless_test PRIVATE hlmv_headless)
     add_test(NAME hlmv_headless COMMAND hlmv_headless_test)
     set_tests_properties(hlmv_headless PROPERTIES SKIP_RETURN_CODE 77)

@@ -1,0 +1,6 @@
+add_executable(vcs2glsl vcs2glsl.cpp)
+target_link_libraries(vcs2glsl PRIVATE togl_translator)
+set_target_properties(vcs2glsl PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${PROJECT_BINARY_DIR})
+if (MINGW)
+    target_link_libraries(vcs2glsl PRIVATE stdc++exp)
+endif ()

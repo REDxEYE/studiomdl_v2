@@ -1,8 +1,8 @@
 # `.mpp`: DMX model description (QC replacement) — writer reference
 
-Status 2026-11-05. Describes what `studiomdl_v2` reads from an `.mpp` (`studiomdl/mppsupport.cpp`, `LoadPreprocessedFile`;
-collision part in `studiomdl/collisionmodel.cpp` under `MDLCOMPILE`). Element classes live in `include/mdlobjects/*.h` /
-`libs/mdlobjects/*.cpp` (attribute names come from each class's `OnConstruction`). Valve's original reader is
+Status 2026-11-05. Describes what `studiomdl_v2` reads from an `.mpp` (`src/studiomdl/mppsupport.cpp`, `LoadPreprocessedFile`;
+collision part in `src/studiomdl/collisionmodel.cpp` under `MDLCOMPILE`). Element classes live in `include/mdlobjects/*.h` /
+`src/libs/mdlobjects/*.cpp` (attribute names come from each class's `OnConstruction`). Valve's original reader is
 `utils/studiomdl/dmxsupport.cpp:4864` in the CS:GO SDK; Valve's only writer is SFM's Python
 `sdktools/python/global/lib/site-packages/modelpipeline/asset.py` (`Asset.assemble()`).
 

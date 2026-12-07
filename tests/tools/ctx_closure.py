@@ -1,7 +1,7 @@
 """Which studiomdl functions need a StudioMdlState& parameter?
 
-Seeds: functions that read/write g_studiomdl or a mutable namespace-scope variable defined in studiomdl/ (or
-libs/utils/cmdlib.cpp). Closure: every function that calls a seeded function (transitively). Also reports
+Seeds: functions that read/write g_studiomdl or a mutable namespace-scope variable defined in src/studiomdl/ (or
+src/libs/utils/cmdlib.cpp). Closure: every function that calls a seeded function (transitively). Also reports
 functions whose address is taken (callback tables, qsort comparators): those can't simply get a parameter.
 
 Usage: tests/tools/run_py.sh ctx_closure.py <build dir> [out.json]
@@ -26,7 +26,7 @@ NOT_PER_COMPILE = ('PullInModule', 's_ApplicationObject', 's_MdlLoggingListener'
 
 def in_scope(path):
     p = os.path.relpath(os.path.normpath(path), R)
-    return p.startswith('studiomdl/') or p.startswith('include/studiomdl/') or p == 'libs/utils/cmdlib.cpp'
+    return p.startswith('src/studiomdl/') or p.startswith('include/studiomdl/') or p == 'src/libs/utils/cmdlib.cpp'
 
 
 def callee_cursor(call):

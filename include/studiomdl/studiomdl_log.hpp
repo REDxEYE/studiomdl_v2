@@ -15,7 +15,7 @@
 #include <print>
 #include <string_view>
 
-// Type-erased implementations (studiomdl/studiomdl_errors.cpp); call the templates below instead.
+// Type-erased implementations (src/studiomdl/studiomdl_errors.cpp); call the templates below instead.
 [[noreturn]] void MdlErrorV(std::string_view fmt, std::format_args args);
 void MdlWarningV(std::string_view fmt, std::format_args args);
 void MdlMessageV(std::string_view fmt, std::format_args args);

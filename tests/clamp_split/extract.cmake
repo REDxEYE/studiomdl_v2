@@ -1,6 +1,7 @@
 # Extracts the real ClampMaxVerticesPerModel / CClampedSource code from the compiler sources so the test compiles it
 # against the shims in shim.h.
-#   cmake -DSRC_DIR=<repo>/studiomdl -DHDR=<repo>/include/studiomdl/studiomdl.h -DOUT_DIR=<dir> -P extract.cmake
+#   cmake -DSRC_DIR=<repo>/src/studiomdl -DHDR=<repo>/src/studiomdl/include/studiomdl/studiomdl.h
+#         -DOUT_DIR=<dir> -P extract.cmake
 
 # Writes the text of FILE from the line starting with BEGIN up to (not including) the line starting with END,
 # or up to and including the first "};" line when END is "};"

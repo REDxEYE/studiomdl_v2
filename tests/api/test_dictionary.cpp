@@ -1,5 +1,5 @@
 #include "harness.hpp"
-#include "../../libs/datamodel/dmelementdictionary.h"
+#include "dmelementdictionary.h"
 #include "datamodel/dmelement.h"
 
 SMDL_TEST(dictionary_copy_id_remap) {

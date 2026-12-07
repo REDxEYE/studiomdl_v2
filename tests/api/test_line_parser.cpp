@@ -1,5 +1,5 @@
 #include "harness.hpp"
-#include "../../studiomdl/line_parser.h"
+#include "line_parser.h"
 
 #include <fstream>
 #include <string_view>
