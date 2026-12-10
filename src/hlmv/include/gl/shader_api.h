@@ -51,6 +51,10 @@ struct FrameState
     // studiorender's R_MouthSetupVertexShader for mouth 0: -forward in model space and the mouth flex weight
     // (Teeth's $forward, $illumfactor); unset for models without mouths, where the VMT values apply.
     std::optional<Vector4D> mouth;
+    // Screen-space ambient occlusion buffer (white without it) and shaderapi's cScreenSize (c32): window position to
+    // its texture coordinates, (1 / width, 1 / height, -x / width, -y / height) of the viewport.
+    const GlTexture *ambientOcclusion = nullptr;
+    Vector4D screenSize{0, 0, 0, 0};
 };
 
 // studiorender's per-eyeball state (R_StudioEyeballPosition) as SetEyeMaterialVars hands it to eye shaders.

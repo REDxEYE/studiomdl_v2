@@ -387,6 +387,9 @@ Vector2D DetailScale(auto &params)
                   float(selfIllumMask)};
         if (rimLight)
             ps[13] = {float(exponentTexture && params.getInt("$rimmask") != 0), 0, 0, 0};
+        // TOOL_MODE's SSAO strength in w; the renderer fills xyz with the camera (GetWorldSpaceCameraPosition).
+        // SFM's Phong init defaults $ambientocclusion to 1 under -tools (0 in games), and SFM always runs -tools.
+        ps[11] = {0, 0, 0, std::clamp(params.getFloat("$ambientocclusion", 1), 0.f, 1.f)};
         ps[14] = {1, 1, 1, rimLight ? params.getFloat("$rimlightboost", 1) : 1};
         ps[19] = fresnelBoost;
         ps[26] = tint;
@@ -398,7 +401,8 @@ Vector2D DetailScale(auto &params)
             {"CUBEMAP", envmap}, {"SELFILLUM", selfIllum}, {"SELFILLUMFRESNEL", selfIllumFresnel}, {"LIGHTWARPTEXTURE", lightwarp},
             {"PHONGWARPTEXTURE", phongWarp}, {"WRINKLEMAP", combo.wrinkle}, {"DETAIL_BLEND_MODE", uint32_t(std::max(detailMode, 0))},
             {"DETAILTEXTURE", detailMode >= 0},
-            {"RIMLIGHT", rimLight}, {"PHONG_HALFLAMBERT", phongHalfLambert}});
+            {"RIMLIGHT", rimLight}, {"PHONG_HALFLAMBERT", phongHalfLambert},
+            {"TOOL_MODE", 1}}); // SFM draws in tool mode, whose combos add the SSAO buffer
         combo.psDynamic = phongPsLightStride * lightCount;
         return out;
     }

@@ -156,8 +156,8 @@ int ShadowDepthSamplerMaskFromName( const char *name )
 		return 1 << 7;
 	if ( V_stristr( name, "infected_ps" ) )
 		return 1 << 1;
-	if ( V_stristr( name, "phong_ps" ) )
-		return ( 1 << 4 ) | ( 1 << 15 );
+	if ( V_stristr( name, "phong_ps" ) ) // SFM's TOOL_MODE samples its SSAO buffer at s15, not CS:GO's shadow depth
+		return 1 << 4;
 	if ( V_stristr( name, "vertexlit_and_unlit_generic_bump_ps" ) )
 		return ( 1 << 8 ) | ( 1 << 15 );
 	if ( V_stristr( name, "vertexlit_and_unlit_generic_ps" ) )

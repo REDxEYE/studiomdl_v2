@@ -27,7 +27,7 @@ using Resolve = Proc (*)(void*, const char*);
     X(glDrawElements) X(glEnable) X(glEnableClientState) X(glEnd) X(glFrontFace) X(glGenTextures) \
     X(glGetError) X(glGetIntegerv) X(glGetString) X(glLoadIdentity) X(glLoadMatrixf) X(glMatrixMode) \
     X(glPixelStorei) X(glPolygonMode) X(glPolygonOffset) X(glPopMatrix) X(glPushMatrix) X(glReadPixels) \
-    X(glTexImage2D) X(glTexParameteri) X(glVertex3f) X(glVertexPointer)
+    X(glTexImage2D) X(glTexParameteri) X(glVertex3f) X(glVertexPointer) X(glViewport)
 #define HLMV_GL_EXT(X) \
     X(glActiveTexture, PFNGLACTIVETEXTUREPROC) X(glAttachShader, PFNGLATTACHSHADERPROC) \
     X(glBindBuffer, PFNGLBINDBUFFERPROC) X(glBufferData, PFNGLBUFFERDATAPROC) X(glBufferSubData, PFNGLBUFFERSUBDATAPROC) \
@@ -41,7 +41,13 @@ using Resolve = Proc (*)(void*, const char*);
     X(glGetUniformLocation, PFNGLGETUNIFORMLOCATIONPROC) X(glLinkProgram, PFNGLLINKPROGRAMPROC) \
     X(glShaderSource, PFNGLSHADERSOURCEPROC) X(glUniform1f, PFNGLUNIFORM1FPROC) X(glUniform1i, PFNGLUNIFORM1IPROC) \
     X(glUniform4fv, PFNGLUNIFORM4FVPROC) X(glUseProgram, PFNGLUSEPROGRAMPROC) \
-    X(glVertexAttrib4fv, PFNGLVERTEXATTRIB4FVPROC) X(glVertexAttribPointer, PFNGLVERTEXATTRIBPOINTERPROC)
+    X(glVertexAttrib4fv, PFNGLVERTEXATTRIB4FVPROC) X(glVertexAttribPointer, PFNGLVERTEXATTRIBPOINTERPROC) \
+    X(glGenFramebuffers, PFNGLGENFRAMEBUFFERSPROC) X(glDeleteFramebuffers, PFNGLDELETEFRAMEBUFFERSPROC) \
+    X(glBindFramebuffer, PFNGLBINDFRAMEBUFFERPROC) X(glFramebufferTexture2D, PFNGLFRAMEBUFFERTEXTURE2DPROC) \
+    X(glCheckFramebufferStatus, PFNGLCHECKFRAMEBUFFERSTATUSPROC) X(glGenRenderbuffers, PFNGLGENRENDERBUFFERSPROC) \
+    X(glDeleteRenderbuffers, PFNGLDELETERENDERBUFFERSPROC) X(glBindRenderbuffer, PFNGLBINDRENDERBUFFERPROC) \
+    X(glRenderbufferStorage, PFNGLRENDERBUFFERSTORAGEPROC) \
+    X(glFramebufferRenderbuffer, PFNGLFRAMEBUFFERRENDERBUFFERPROC)
 #define HLMV_GL_OPTIONAL(X) \
     X(glTexBuffer, PFNGLTEXBUFFERPROC) X(glBindBufferBase, PFNGLBINDBUFFERBASEPROC) \
     X(glTransformFeedbackVaryings, PFNGLTRANSFORMFEEDBACKVARYINGSPROC) \
@@ -102,6 +108,7 @@ public:
     int width() const { return m_width; }
     int height() const { return m_height; }
     bool isCreated() const { return m_id != 0; }
+    GLuint id() const { return m_id; }
     bool opaqueAlpha() const { return m_opaqueAlpha; }
     static bool swizzleAvailable();
     void setOpaqueAlpha();

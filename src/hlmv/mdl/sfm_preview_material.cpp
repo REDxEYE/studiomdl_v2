@@ -131,7 +131,9 @@ SfmPreviewMaterial PlanEye(const Params &params, bool refract, unsigned lightCou
     result.textures.push_back(std::move(envmap));
     texture(3, "$ambientoccltexture", sfm::kWhite, true);
     texture(4, setup.lightwarp ? "$lightwarptexture" : nullptr, sfm::kWhite, false);
-    texture(8, nullptr, sfm::kWhite, false); // no screen-space ambient occlusion buffer
+    texture(8, nullptr, sfm::kWhite, false); // SSAO buffer, white without one
+    result.occlusionUnit = 8;
+    result.screenPc = 32;
     result.eyePc = {{1, 0}, {2, 2}, {3, 3}};
     result.pc = {{0, setup.const0}, {5, setup.ambientOcclColor}, {6, setup.const6}, {30, {1, 1, 1, 1}}};
     result.cameraPc = 4;
@@ -181,7 +183,14 @@ SfmPreviewMaterial PlanSfmPreviewMaterial(std::string_view shader, const std::ma
     result.ignoreZ = params.getInt("$ignorez");
     result.decal = params.getInt("$decal");
     if (result.combo.vs == "phong_vs30")
+    {
         result.ambientPc = 4, result.cameraPc = 11, result.lightsPc = 20;
+        Texture occlusion; // TOOL_MODE's SSAO buffer, white without one
+        occlusion.unit = 15;
+        result.textures.push_back(std::move(occlusion));
+        result.occlusionUnit = 15;
+        result.screenPc = 32;
+    }
     else if (result.combo.vs == "vertexlit_and_unlit_generic_bump_vs30")
         result.ambientPc = 5, result.cameraPc = 20, result.lightsPc = 13;
     else

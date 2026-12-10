@@ -939,6 +939,13 @@ void HeadlessViewer::setBodygroup(int bodyPart, int model)
 
 void HeadlessViewer::setEyeLook(bool enabled) { d->run([&] { d->settings.eyeLook = enabled; }); }
 
+void HeadlessViewer::setAmbientOcclusion(bool enabled, float radius, float strength, float bias)
+{
+    d->run([&] {
+        d->settings.ambientOcclusion = enabled ? std::optional(AmbientOcclusionSettings{radius, strength, bias}) : std::nullopt;
+    });
+}
+
 void HeadlessViewer::setEyeball(size_t eyeball, int bone, const Vector &position, float diameter, float zAngleDegrees,
                                 float pupilScale)
 {

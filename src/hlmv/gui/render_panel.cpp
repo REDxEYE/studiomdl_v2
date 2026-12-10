@@ -37,6 +37,13 @@ void BuildRenderPanel(RenderPanelView &view, const ViewportSettings &initial,
             }
         });
     }
+    view.AddToggle(RenderToggle::AmbientOcclusion, "Ambient Occlusion", initial.ambientOcclusion.has_value(),
+                   [settings, redraw](bool on) {
+                       if (auto *state = settings()) {
+                           state->ambientOcclusion = on ? std::optional(AmbientOcclusionSettings{}) : std::nullopt;
+                           redraw();
+                       }
+                   });
     view.AddFov(initial.fov, [settings, redraw](float value) {
         // Ignore partial input and values for which the perspective projection is undefined.
         if (auto *state = settings(); state && value > 0 && value < 180) {
@@ -57,6 +64,7 @@ void CopyRenderPanelSettings(const ViewportSettings &from, ViewportSettings &to)
     to.wireframe = from.wireframe;
     for (const auto &toggle : Toggles)
         to.*toggle.setting = from.*toggle.setting;
+    to.ambientOcclusion = from.ambientOcclusion;
     to.fov = from.fov;
     to.originAxisLength = from.originAxisLength;
 }

@@ -14,6 +14,7 @@ add_library(hlmv_render STATIC
         vmt/material_system.cpp
         vmt/texture_upload.cpp
         render/viewer_logic.cpp
+        render/gl/ambient_occlusion.cpp
         render/gl/hardware_flex.cpp
         render/gl/render_gl.cpp
         render/gl/sfm_shaders.cpp

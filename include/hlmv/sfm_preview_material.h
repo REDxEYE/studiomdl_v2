@@ -30,6 +30,8 @@ struct SfmPreviewMaterial
     // Pixel registers of per-frame state: camera xyz, six-face ambient cube, Source's packed local lights
     // (color/position pairs, the fourth light in their w), ambient cube luminance.
     std::optional<int> cameraPc, ambientPc, lightsPc, luminancePc;
+    // SFM's SSAO buffer: its sampler unit (planned white) and the cScreenSize register mapping window position to it.
+    std::optional<int> occlusionUnit, screenPc;
     // Eyeball meshes: (register, row of CompiledPreview.eyes: origin, up, iris U, iris V) set per eyeball.
     std::vector<std::pair<int, int>> eyeVc, eyePc;
 };

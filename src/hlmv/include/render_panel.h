@@ -4,7 +4,7 @@
 
 struct ViewportSettings;
 
-enum class RenderToggle { Attachments, Bones, Normals, Tangents, WireframeOverlay, Specular, Hitboxes, OriginAxis, EyeLook };
+enum class RenderToggle { Attachments, Bones, Normals, Tangents, WireframeOverlay, Specular, Hitboxes, OriginAxis, EyeLook, AmbientOcclusion };
 
 class RenderPanelView
 {

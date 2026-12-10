@@ -345,13 +345,14 @@ void ControlPanel::SetupRenderWindow(mxTab* pTab) {
                 {3, 1, IDC_HITBOXES, " (Ctrl-H)"},
                 {7, 2, IDC_SHOWORIGINAXIS, ""},
                 {6, 0, IDC_EYELOOK, ""},
+                {7, 0, IDC_AMBIENTOCCLUSION, ""},
             };
             const auto &slot = placement[std::to_underlying(id)];
             const auto text = std::string(label) + slot.shortcut;
             auto *box = new mxCheckBox(parent, 0, 0, 0, 0, text.c_str(), slot.action);
             box->setChecked(checked);
             QObject::connect(box, &QCheckBox::clicked, box, std::move(changed));
-            if (id == RenderToggle::EyeLook)
+            if (id == RenderToggle::EyeLook || id == RenderToggle::AmbientOcclusion)
                 inspect->addWidget(box, slot.row, slot.column, 1, 2);
             else
                 grid->addWidget(box, slot.row, slot.column);

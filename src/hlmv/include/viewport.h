@@ -24,12 +24,21 @@ struct ViewportStats
 
 class StudioAnimation;
 
+// SFM's screen-space ambient occlusion (sfm_ambientocclusion_ps30): DmeCamera's SSAORadius, SSAOStrength and SSAOBias.
+// Phong and EyeRefract materials darken by it, scaled by their $ambientocclusion.
+struct AmbientOcclusionSettings
+{
+    float radius = 15.f, strength = 1.f, bias = 0.0005f;
+    bool operator==(const AmbientOcclusionSettings &) const = default;
+};
+
 struct ViewportSettings
 {
     RenderColor background{64, 64, 64};
     RenderColor light{255, 255, 255};
     RenderColor ambient{77, 77, 77}; // HLMV default 0.3
     bool specular = true;
+    std::optional<AmbientOcclusionSettings> ambientOcclusion; // unset: off, like SFM's default render settings
     bool wireframe = false;
     bool wireframeOverlay = false;
     bool showOriginAxis = false;

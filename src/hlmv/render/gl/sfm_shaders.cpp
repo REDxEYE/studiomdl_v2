@@ -65,7 +65,7 @@ struct EyeMaterial : Material
     Vector4D const6{0, 0, 0, 0};                                // EyeRefract c6: 1, $eyeballradius, 1, $parallaxstrength
 };
 
-// HLMV has no procedural eye glint here and no SSAO buffer; the eye shaders bind these instead.
+// HLMV has no procedural eye glint here; the shaders bind these instead, and white without an SSAO buffer.
 struct ConstantTextures
 {
     GlTexture white{GlTexture::Target2D}, black{GlTexture::Target2D};
@@ -245,6 +245,11 @@ void ApplyProxies(GlProgram &program, GenericMaterial &material, int detailRegis
         }
 }
 
+void BindOcclusion(ConstantTextures &constants, const FrameState &frame, int unit)
+{
+    (frame.ambientOcclusion ? *frame.ambientOcclusion : constants.white).bind(unit);
+}
+
 void BindMaterial(GlProgram &program, GenericMaterial &material)
 {
     material.BindBaseTexture();
@@ -276,13 +281,18 @@ public:
     }
 };
 
+// phong_ps30 TOOL_MODE: SFM's SSAO buffer at s15, sampled at gl_FragCoord * c32.xy + c32.zw, scaled by c11.w
+// ($ambientocclusion) and multiplied into the colour as lerp(c46, 1, ao) with c46 zero.
 class PhongShader : public Shader
 {
 public:
+    explicit PhongShader(ConstantTextures &constants) : m_constants(constants) {}
+
     void InitProgram(ShaderProgram &program, const ProgramContext &context) const override
     {
         if (!context.textured || !context.hasTangents)
             throw std::runtime_error("Phong needs a textured MDL with VVD tangents");
+        m_constants.create();
         InitStandard(program, Inputs::Phong, true);
     }
 
@@ -292,7 +302,7 @@ public:
         auto &program = state.gl;
         const std::array<Vector4D, 6> cube{frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient, frame.ambient};
         program.setUniformValueArray("pc[4]", cube.data(), 6);
-        program.setUniformValue("pc[11]", WithW(frame.camera, 0)); // GetWorldSpaceCameraPosition
+        program.setUniformValue("pc[32]", frame.screenSize);
         SetPixelLights(program, frame, "pc[20]");
     }
 
@@ -300,6 +310,8 @@ public:
     {
         auto &material = static_cast<GenericMaterial &>(base);
         BindMaterial(state.gl, material);
+        state.gl.setUniformValue("pc[11]", WithW(frame.camera, material.psConstants[11].w)); // BindMaterial zeroed xyz
+        BindOcclusion(m_constants, frame, 15);
         if (material.combo.wrinkle)
             for (size_t i = 0; i < material.wrinkleFallbacks.size(); ++i)
                 if (auto *texture = material.wrinkleFallbacks[i])
@@ -308,6 +320,9 @@ public:
         if (!frame.specular) // the probe's highlight check: Phong boost off
             state.gl.setUniformValue("pc[19]", WithW(material.psConstants[19].AsVector3D(), 0));
     }
+
+private:
+    ConstantTextures &m_constants;
 };
 
 // vertexlit_and_unlit_generic_bump_vs30/ps30: VertexLitGeneric with a $bumpmap or $lightwarptexture. The pixel shader
@@ -399,6 +414,7 @@ public:
         SetStandardFrame(state, frame);
         auto &program = state.gl;
         program.setUniformValue("pc[4]", WithW(frame.camera, 0)); // EyeRefract's camera register
+        program.setUniformValue("pc[32]", frame.screenSize);
         SetPixelLights(program, frame, "pc[20]");
         // PI_SetPixelShaderAmbientLightCubeLuminance(10): mean Rec.601 luminance of the cube, saturated.
         const auto &a = frame.ambient;
@@ -406,7 +422,7 @@ public:
         program.setUniformValue("pc[10]", Vector4D(luminance, luminance, luminance, luminance));
     }
 
-    void SetDraw(ShaderProgram &state, Material &base, const FrameState &, const EyeState &eye) const override
+    void SetDraw(ShaderProgram &state, Material &base, const FrameState &frame, const EyeState &eye) const override
     {
         auto &material = static_cast<EyeMaterial &>(base);
         auto &program = state.gl;
@@ -419,7 +435,7 @@ public:
             lightwarp.bind(4);
         else
             m_constants.white.bind(4);
-        m_constants.white.bind(8); // no screen-space ambient occlusion buffer
+        BindOcclusion(m_constants, frame, 8);
         program.setUniformValue("pc[0]", material.const0);
         program.setUniformValue("pc[1]", eye.origin);
         program.setUniformValue("pc[2]", eye.irisU);
@@ -565,7 +581,7 @@ private:
     mutable ConstantTextures m_constants;
     GenericShader m_generic;
     BumpShader m_bump;
-    PhongShader m_phong;
+    PhongShader m_phong{m_constants};
     EyesShader m_eyes{m_constants};
     EyeRefractShader m_eyeRefract{m_constants};
     TeethShader m_teeth;

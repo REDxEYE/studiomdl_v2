@@ -15,6 +15,7 @@
 
 #include "viewport.h"
 #include "material_system.h"
+#include "gl/ambient_occlusion.h"
 #include "gl/hardware_flex.h"
 #include "gl/render_gl.h"
 #include "tier1_v2/path_utils.hpp"
@@ -718,6 +719,7 @@ struct ModelRenderer::Impl
 
     void uploadClipRows(const Vector4D (&rows)[4])
     {
+        std::ranges::copy(rows, m_clipRows);
         for (const auto &slot : m_programs)
         {
             auto &program = slot->program.gl;
@@ -731,6 +733,9 @@ struct ModelRenderer::Impl
     {
         m_drawCalls = 0;
         const auto background = m_settings ? m_settings->background : RenderColor{};
+        uploadCamera();
+        updateEyes();
+        renderAmbientOcclusion();
         hlmv_gl::glClearColor(background.redF(), background.greenF(), background.blueF(), 1);
         if (m_indexCount)
             hlmv_gl::glEnable(GL_DEPTH_TEST);
@@ -742,8 +747,6 @@ struct ModelRenderer::Impl
         const bool wireframe = m_settings && m_settings->wireframe;
         if (wireframe)
             hlmv_gl::glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
-        uploadCamera();
-        updateEyes();
         // studiorender's R_StudioRenderModel: opaque meshes first (grouped by program here), then the translucent ones
         // in mesh order, switching programs between runs.
         const auto translucent = [&](size_t b) {
@@ -777,6 +780,51 @@ struct ModelRenderer::Impl
         if (m_indexCount)
             hlmv_gl::glDisable(GL_DEPTH_TEST);
         hlmv_gl::glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    }
+
+    // SFM's SSAO buffer for this frame's Phong and EyeRefract draws, from the opaque visible meshes.
+    void renderAmbientOcclusion()
+    {
+        m_occlusionReady = false;
+        m_screenSize = {};
+        if (!m_settings || !m_settings->ambientOcclusion || !m_indexCount || m_materials.empty() || m_occlusionFailed)
+            return;
+        try
+        {
+            if (!m_ambientOcclusion)
+                m_ambientOcclusion = std::make_unique<AmbientOcclusionPass>();
+            // The GL clip matrix the shaders build from the vc[8..11] rows.
+            VMatrix clip;
+            const Vector4D gl[] = {m_clipRows[0], -m_clipRows[1], m_clipRows[2] * 2 - m_clipRows[3], m_clipRows[3]};
+            for (int row = 0; row < 4; ++row)
+                for (int column = 0; column < 4; ++column)
+                    clip[row][column] = gl[row][column];
+            m_ambientOcclusion->render(clip, *m_settings->ambientOcclusion, [&](int position, int normal) {
+                m_vertices.bind();
+                m_indices.bind();
+                hlmv_gl::glEnableVertexAttribArray(position);
+                hlmv_gl::glVertexAttribPointer(position, 4, GL_FLOAT, GL_FALSE, sizeof(Vertex),
+                                               reinterpret_cast<const void *>(offsetof(Vertex, position)));
+                hlmv_gl::glEnableVertexAttribArray(normal);
+                hlmv_gl::glVertexAttribPointer(normal, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex),
+                                               reinterpret_cast<const void *>(offsetof(Vertex, normal)));
+                for (const auto &batch : m_mesh.batches)
+                    if (visible(batch) && !m_materials[textureOf(batch)]->translucent())
+                        hlmv_gl::glDrawElements(GL_TRIANGLES, GLsizei(batch.count), GL_UNSIGNED_INT,
+                                                reinterpret_cast<const void *>(batch.first * sizeof(uint32_t)));
+                hlmv_gl::glDisableVertexAttribArray(normal);
+                hlmv_gl::glDisableVertexAttribArray(position);
+                m_indices.release();
+                m_vertices.release();
+            });
+            m_screenSize = m_ambientOcclusion->screenSize();
+            m_occlusionReady = true;
+        }
+        catch (const std::exception &error)
+        {
+            m_occlusionFailed = true; // reported once; the materials draw unoccluded
+            reportFailure(error.what());
+        }
     }
 
     bool anyOverlay() const
@@ -1222,6 +1270,8 @@ struct ModelRenderer::Impl
         frame.camera = m_eye;
         frame.center = m_mesh.center;
         frame.specular = specular;
+        frame.ambientOcclusion = m_occlusionReady ? &m_ambientOcclusion->result() : nullptr;
+        frame.screenSize = m_screenSize;
         ViewerLight defaultLight{m_lightDirection, {1, 1, 1}, 0, true};
         if (m_settings && m_settings->hostLighting)
         {
@@ -1626,6 +1676,10 @@ struct ModelRenderer::Impl
     std::unique_ptr<HardwareFlex> m_hardwareFlex;
     GlBuffer m_indices{GlBuffer::IndexBuffer};
     GlTexture m_texture{GlTexture::Target2D};
+    Vector4D m_clipRows[4]; // the vc[8..11] rows last uploaded
+    std::unique_ptr<AmbientOcclusionPass> m_ambientOcclusion;
+    bool m_occlusionReady = false, m_occlusionFailed = false;
+    Vector4D m_screenSize{0, 0, 0, 0}; // cScreenSize of the occlusion buffer
     // shortcut: always SFM's stdshader_dx9; choose the set per game (e.g. a Garry's Mod port) once one exists.
     std::unique_ptr<ShaderSet> m_shaders = CreateSfmShaderSet(); // outlives m_materials, which point at its shaders
     std::vector<std::unique_ptr<Material>> m_materials;

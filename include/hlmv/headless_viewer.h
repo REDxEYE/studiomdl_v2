@@ -111,6 +111,8 @@ public:
     void setSkin(int skin);
     void setBodygroup(int bodyPart, int model);
     void setEyeLook(bool enabled); // eyes aim at the camera
+    // SFM's screen-space ambient occlusion with DmeCamera's SSAORadius, SSAOStrength and SSAOBias.
+    void setAmbientOcclusion(bool enabled, float radius = 15.f, float strength = 1.f, float bias = 0.0005f);
     // In-memory eye edits of the loaded MDL like CompiledPreview's: eyeball `eyeball` (model order) recompiled from QC
     // values (CompileEyeball), and the max eye deflection cosine (0: the engine default).
     void setEyeball(size_t eyeball, int bone, const Vector &position, float diameter, float zAngleDegrees,
