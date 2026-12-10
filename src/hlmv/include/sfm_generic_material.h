@@ -292,8 +292,9 @@ Vector2D DetailScale(auto &params)
             const bool selfIllumMask = selfIllum && texture(11, "$selfillummask", kWhite, false);
             if (selfIllum && !selfIllumMask)
                 UploadSolidColor(out->addTexture(11), kBlack);
-            const bool selfIllumInEnvmapMask = params.getInt("$selfillum_envmapmask_alpha") != 0 && envmapMask;
-            const bool baseAlphaEnvmapMask = params.getInt("$basealphaenvmapmask") != 0;
+            const bool selfIllumInEnvmapMask = selfIllum && envmapMask && params.getInt("$selfillum_envmapmask_alpha") != 0;
+            // SFM has no permutation with both ENVMAPMASK and BASEALPHAENVMAPMASK.
+            const bool baseAlphaEnvmapMask = !envmapMask && params.getInt("$basealphaenvmapmask") != 0;
             if (envmap)
             {
                 ps[0] = GammaToLinear(GetColor(params, "$envmaptint", {1, 1, 1, 0}));
@@ -364,7 +365,7 @@ Vector2D DetailScale(auto &params)
         if (!std::isfinite(exponent) || exponent < 0 || !std::isfinite(fresnelBoost.w))
             params.fail("invalid Phong exponent or boost");
         params.getVector("$phongfresnelranges", fresnelBoost);
-        auto tint = GetColor(params, "$phongtint", {1, 1, 1, 4});
+        auto tint = GetColor(params, "$phongtint", {0, 0, 0, 4});
         if (rimLight)
             tint.w = std::max(params.getFloat("$rimlightexponent", 4), 1.f);
         const bool albedoTint = params.getInt("$phongalbedotint") != 0;
