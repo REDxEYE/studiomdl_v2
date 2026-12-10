@@ -111,6 +111,11 @@ public:
     void setSkin(int skin);
     void setBodygroup(int bodyPart, int model);
     void setEyeLook(bool enabled); // eyes aim at the camera
+    // In-memory eye edits of the loaded MDL like CompiledPreview's: eyeball `eyeball` (model order) recompiled from QC
+    // values (CompileEyeball), and the max eye deflection cosine (0: the engine default).
+    void setEyeball(size_t eyeball, int bone, const Vector &position, float diameter, float zAngleDegrees,
+                    float pupilScale);
+    void setMaxEyeDeflection(float cosine);
 
     // Existing MDL jiggle rules by bone index, including runtime edits. Nullopt restores the loaded rule.
     // Edits are in memory only and take effect on the next simulation step.

@@ -1068,41 +1068,10 @@ struct ModelRenderer::Impl
         return m_settings && m_settings->eyeEdits ? *m_settings->eyeEdits : m_mesh.eyes;
     }
 
-    float eyeMaxDeflection() const
-    {
-        const float stored = eyes().maxDeflection.value_or(0.f);
-        return stored != 0.f ? std::clamp(stored, -1.f, 1.f) : 0.866f;
-    }
+    float eyeMaxDeflection() const { return EyeMaxDeflection(eyes()); }
 
-    // HLMV's StudioModel::SetViewTarget: look 32 units ahead of the "eyes" attachment, or at the camera with
-    // Enable Eye Look, deflected by the eyes_updown / eyes_rightleft flex controllers and clamped to the
-    // model's max eye deflection.
     Vector eyeViewTarget() const
     {
-        const auto findAttachment = [&](std::string_view key) -> const MdlAttachment * {
-            const auto &names = m_mesh.info.attachments;
-            const auto name = std::ranges::find_if(names, [&](const auto &n) { return vstd::iequals(n, key); });
-            return name == names.end() ? nullptr : &m_mesh.attachments[name - names.begin()];
-        };
-        const auto *attachment = findAttachment("eyes");
-        if (!attachment)
-            return m_eye; // shortcut: no "eyes" attachment, so look at the camera; studiorender keeps its last target
-        const auto attachmentFrame = [&](const MdlAttachment &a) { return ConcatTransforms(m_pose[a.bone], a.local); };
-        const auto attToWorld = attachmentFrame(*attachment);
-        Vector local = m_settings && m_settings->eyeLook ? VectorTransform(m_eye, InverseAffine(attToWorld)) : Vector(32, 0, 0);
-        float distance = local.Length();
-        if (m_settings && m_settings->eyeConvergence != 0.f)
-        {
-            // SFM ifm.dll moves the shared target along its ray, before building either eye's iris projection.
-            const auto *left = findAttachment("lefteye");
-            const auto *right = findAttachment("righteye");
-            const float separation = left && right
-                ? attachmentFrame(*left).GetOrigin().DistTo(attachmentFrame(*right).GetOrigin())
-                : 2.5f;
-            const float angle = std::atan2(separation, distance) + DEG2RAD(m_settings->eyeConvergence);
-            distance = separation / std::tan(std::clamp(angle, 0.001f, 1.5706963f));
-        }
-        local.NormalizeInPlace();
         const auto controller = [&](size_t axis) {
             const auto &[i, range] = eyes().look[axis];
             if (i < 0)
@@ -1110,24 +1079,8 @@ struct ModelRenderer::Impl
             const float raw = m_settings && size_t(i) < m_settings->flexRaw.size() ? m_settings->flexRaw[i] : 0.f;
             return std::lerp(range.min, range.max, raw);
         };
-        // AngleVectors(QAngle(updown, rightleft, 0)) forward with x dropped, scaled by local.x^2
-        const float pitch = DEG2RAD(controller(1));
-        const float yaw = DEG2RAD(controller(0));
-        local += Vector(0, std::cos(pitch) * std::sin(yaw), -std::sin(pitch)) * (local.x * local.x);
-        local.NormalizeInPlace();
-        const float maxDeflection = eyeMaxDeflection();
-        if (local.x < maxDeflection)
-        {
-            const float d2 = local.LengthSqr() - local.x * local.x;
-            if (d2 > 0)
-            {
-                const float d = std::sqrt((1 - maxDeflection * maxDeflection) / d2);
-                local = {maxDeflection, local.y * d, local.z * d};
-            }
-            else
-                local = {1, 0, 0};
-        }
-        return VectorTransform(local * distance, attToWorld);
+        return EyeViewTarget(m_mesh, eyes(), m_pose, m_eye, m_settings && m_settings->eyeLook,
+                             m_settings ? m_settings->eyeConvergence : 0.f, controller(0), controller(1));
     }
 
     // studiorender's R_StudioEyeballPosition for every eyeball (r_studioflex.cpp), as SetEyeMaterialVars hands it

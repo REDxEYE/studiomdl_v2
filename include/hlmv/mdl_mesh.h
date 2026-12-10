@@ -145,6 +145,19 @@ struct MdlMesh
 
 MdlMesh LoadMdlMesh(std::string_view path); // UTF-8 path; throws std::runtime_error
 
+// The model's max eye deflection cosine: header2's, or the engine's 0.866 (30 degrees) when it stores zero.
+float EyeMaxDeflection(const MdlEyeSettings &eyes);
+// HLMV's StudioModel::SetViewTarget in model space: look 32 units ahead of the "eyes" attachment, or at `camera`
+// with Enable Eye Look, deflected by the eyes_rightleft / eyes_updown controller values (degrees) and clamped to
+// the max eye deflection. `convergence`: SFM's eyes_convergence degrees. Without an "eyes" attachment: `camera`.
+Vector EyeViewTarget(const MdlMesh &mesh, const MdlEyeSettings &eyes, std::span<const matrix3x4_t> boneToModel,
+                     const Vector &camera, bool eyeLook, float convergence, float rightLeft, float upDown);
+// `eye` recompiled like studiomdl's ApplyEyeball from QC values: bone, model-space center, diameter, iris angle
+// (degrees) and pupil scale, with the model's inverse bind pose (MdlMesh::poseToBone). Keeps its model-space rest
+// orientation (studiomdl's $defaultrotation axes).
+MdlEyeball CompileEyeball(std::span<const matrix3x4_t> poseToBone, MdlEyeball eye, int bone, const Vector &position,
+                          float diameter, float zAngleDegrees, float pupilScale);
+
 // Linear blend skinning: out = sum(weight * boneToModel[bone] * poseToBone[bone]) applied to base.
 void SkinVertices(const MdlMesh &mesh, std::span<const Vertex> base, std::span<const matrix3x4_t> boneToModel,
                   std::vector<Vertex> &out);

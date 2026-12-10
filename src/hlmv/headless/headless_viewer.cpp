@@ -397,6 +397,8 @@ struct HeadlessViewer::Impl
     std::string modelPath;
     std::vector<std::string> materialNames, materialPaths;
     std::vector<FlexController> controllers;
+    MdlEyeSettings eyes;                 // the loaded model's, before setEyeball / setMaxEyeDeflection edits
+    std::vector<matrix3x4_t> poseToBone; // the loaded model's inverse bind pose, for setEyeball
     std::map<int, JiggleParams> originalJiggles; // only bones edited since load
     std::vector<std::string> errors;
     std::vector<std::pair<std::string, std::vector<std::string>>> reports; // per material: build error, ignored
@@ -765,6 +767,8 @@ HeadlessViewer::ModelInfo HeadlessViewer::loadModel(std::string_view path)
         d->materialNames = mesh.textures;
         d->materialPaths = mesh.materialPaths;
         d->controllers = mesh.flex.controllers;
+        d->eyes = mesh.eyes;
+        d->poseToBone = mesh.poseToBone;
         d->reports.assign(mesh.textures.size(), {});
         d->install(std::move(mesh), file);
         return info;
@@ -934,6 +938,32 @@ void HeadlessViewer::setBodygroup(int bodyPart, int model)
 }
 
 void HeadlessViewer::setEyeLook(bool enabled) { d->run([&] { d->settings.eyeLook = enabled; }); }
+
+void HeadlessViewer::setEyeball(size_t eyeball, int bone, const Vector &position, float diameter, float zAngleDegrees,
+                                float pupilScale)
+{
+    d->run([&] {
+        auto &edits = d->settings.eyeEdits;
+        if (!edits)
+            edits = d->eyes;
+        if (eyeball >= edits->eyeballs.size())
+            throw std::out_of_range("eyeball index out of range");
+        edits->eyeballs[eyeball] = CompileEyeball(d->poseToBone, edits->eyeballs[eyeball], bone, position, diameter,
+                                                  zAngleDegrees, pupilScale);
+    });
+}
+
+void HeadlessViewer::setMaxEyeDeflection(float cosine)
+{
+    if (!std::isfinite(cosine) || std::abs(cosine) > 1.f)
+        throw std::invalid_argument("the max eye deflection cosine must be within -1..1");
+    d->run([&] {
+        auto &edits = d->settings.eyeEdits;
+        if (!edits)
+            edits = d->eyes;
+        edits->maxDeflection = cosine;
+    });
+}
 
 std::vector<HeadlessViewer::Material> HeadlessViewer::materials() const
 {

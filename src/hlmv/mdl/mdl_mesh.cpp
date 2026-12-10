@@ -653,6 +653,80 @@ bool RotateEyeball(MdlEyeball &eye, int localAxis, float degrees)
     return true;
 }
 
+float EyeMaxDeflection(const MdlEyeSettings &eyes)
+{
+    const float stored = eyes.maxDeflection.value_or(0.f);
+    return stored != 0.f ? std::clamp(stored, -1.f, 1.f) : 0.866f;
+}
+
+Vector EyeViewTarget(const MdlMesh &mesh, const MdlEyeSettings &eyes, std::span<const matrix3x4_t> boneToModel,
+                     const Vector &camera, bool eyeLook, float convergence, float rightLeft, float upDown)
+{
+    const auto findAttachment = [&](std::string_view key) -> const MdlAttachment * {
+        const auto &names = mesh.info.attachments;
+        const auto name = std::ranges::find_if(names, [&](const auto &n) { return vstd::iequals(n, key); });
+        return name == names.end() ? nullptr : &mesh.attachments[name - names.begin()];
+    };
+    const auto *attachment = findAttachment("eyes");
+    if (!attachment)
+        return camera; // shortcut: no "eyes" attachment, so look at the camera; studiorender keeps its last target
+    const auto attachmentFrame = [&](const MdlAttachment &a) { return ConcatTransforms(boneToModel[a.bone], a.local); };
+    const auto attToWorld = attachmentFrame(*attachment);
+    Vector local = eyeLook ? VectorTransform(camera, InverseAffine(attToWorld)) : Vector(32, 0, 0);
+    float distance = local.Length();
+    if (convergence != 0.f) {
+        // SFM ifm.dll moves the shared target along its ray, before building either eye's iris projection.
+        const auto *left = findAttachment("lefteye");
+        const auto *right = findAttachment("righteye");
+        const float separation = left && right
+            ? attachmentFrame(*left).GetOrigin().DistTo(attachmentFrame(*right).GetOrigin())
+            : 2.5f;
+        const float angle = std::atan2(separation, distance) + DEG2RAD(convergence);
+        distance = separation / std::tan(std::clamp(angle, 0.001f, 1.5706963f));
+    }
+    local.NormalizeInPlace();
+    // AngleVectors(QAngle(updown, rightleft, 0)) forward with x dropped, scaled by local.x^2
+    const float pitch = DEG2RAD(upDown);
+    const float yaw = DEG2RAD(rightLeft);
+    local += Vector(0, std::cos(pitch) * std::sin(yaw), -std::sin(pitch)) * (local.x * local.x);
+    local.NormalizeInPlace();
+    const float maxDeflection = EyeMaxDeflection(eyes);
+    if (local.x < maxDeflection) {
+        const float d2 = local.LengthSqr() - local.x * local.x;
+        if (d2 > 0) {
+            const float d = std::sqrt((1 - maxDeflection * maxDeflection) / d2);
+            local = {maxDeflection, local.y * d, local.z * d};
+        }
+        else
+            local = {1, 0, 0};
+    }
+    return VectorTransform(local * distance, attToWorld);
+}
+
+MdlEyeball CompileEyeball(std::span<const matrix3x4_t> poseToBone, MdlEyeball eye, int bone, const Vector &position,
+                          float diameter, float zAngleDegrees, float pupilScale)
+{
+    const size_t bones = poseToBone.size();
+    if (size_t(eye.bone) >= bones || size_t(bone) >= bones)
+        throw std::invalid_argument("eyeball bone out of range");
+    if (!position.IsValid() || !std::isfinite(diameter) || diameter < 0 || !std::isfinite(zAngleDegrees) ||
+        !std::isfinite(pupilScale) || pupilScale == 0)
+        throw std::invalid_argument("eyeball values must be finite, with a nonzero pupil scale");
+    // ApplyEyeball's bind-space (boneToPose) inverse transforms, through the old bone for the rest axes
+    const auto &from = poseToBone[eye.bone], &to = poseToBone[bone];
+    Vector pose;
+    VectorIRotate(eye.up, from, pose);
+    eye.up = VectorRotate(pose, to);
+    VectorIRotate(eye.forward, from, pose);
+    eye.forward = VectorRotate(pose, to);
+    eye.org = VectorTransform(position, to);
+    eye.bone = bone;
+    eye.radius = diameter / 2.0f;
+    eye.zoffset = std::tan(DEG2RAD(zAngleDegrees));
+    eye.irisScale = 1.0f / pupilScale;
+    return eye;
+}
+
 void SaveMdlEyes(std::string_view path, const MdlEyeSettings &original, const MdlEyeSettings &edited)
 {
     if (original == edited)

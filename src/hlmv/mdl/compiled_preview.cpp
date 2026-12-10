@@ -20,16 +20,42 @@ static void CheckPose(std::span<const matrix3x4_t> boneToModel, size_t bones)
 }
 
 std::vector<EyeballPosition> CompiledPreview::eyes(std::span<const matrix3x4_t> boneToModel,
-                                                   const std::optional<Vector> &target) const
+                                                   const std::optional<Vector> &camera, bool eyeLook) const
 {
     CheckPose(boneToModel, m_mesh.bones.size());
-    if (target && !target->IsValid())
-        throw std::invalid_argument("the eye target must be finite");
+    if (camera && !camera->IsValid())
+        throw std::invalid_argument("the eye camera must be finite");
     const std::span<const matrix3x4_t> pose = boneToModel.empty() ? std::span(m_mesh.bones) : boneToModel;
+    const auto &eyes = m_mesh.eyes;
+    std::optional<Vector> target;
+    if (camera) {
+        const auto controller = [&](size_t axis) {
+            const int i = eyes.look[axis].index;
+            return i >= 0 && size_t(i) < m_values.size() ? m_values[i] : 0.f;
+        };
+        target = EyeViewTarget(m_mesh, eyes, pose, *camera, eyeLook, 0.f, controller(0), controller(1));
+    }
     std::vector<EyeballPosition> result;
-    for (const auto &eye : m_mesh.eyes.eyeballs)
+    for (const auto &eye : eyes.eyeballs)
         result.push_back(PoseEyeball(eye, pose[eye.bone], target));
     return result;
+}
+
+void CompiledPreview::setEyeball(size_t eyeball, int bone, const Vector &position, float diameter,
+                                 float zAngleDegrees, float pupilScale)
+{
+    auto &eyeballs = m_mesh.eyes.eyeballs;
+    if (eyeball >= eyeballs.size())
+        throw std::out_of_range("eyeball index out of range");
+    eyeballs[eyeball] = CompileEyeball(m_mesh.poseToBone, eyeballs[eyeball], bone, position, diameter, zAngleDegrees,
+                                       pupilScale);
+}
+
+void CompiledPreview::setMaxEyeDeflection(float cosine)
+{
+    if (!std::isfinite(cosine) || std::abs(cosine) > 1.f)
+        throw std::invalid_argument("the max eye deflection cosine must be within -1..1");
+    m_mesh.eyes.maxDeflection = cosine;
 }
 
 std::span<const Vertex> CompiledPreview::deform(std::span<const matrix3x4_t> boneToModel,
