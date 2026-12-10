@@ -5009,8 +5009,8 @@ void RemapProceduralBones(StudioMdlState &ctx) {
             }
         }
 
-        if (origAim == -1) {
-            MdlError("<aimconstraint> bone \"{}\", can't find aim bone \"{}\n\n", pAimAtBone->bonename,
+        if (origAim == -1 && findGlobalBoneXSI(ctx, pAimAtBone->aimname) == -1) {
+            MdlError("<aimconstraint> bone \"{}\", can't find aim attachment or bone \"{}\"\n\n", pAimAtBone->bonename,
                      pAimAtBone->aimname);
         }
     }
