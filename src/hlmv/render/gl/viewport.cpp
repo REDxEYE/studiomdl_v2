@@ -1163,45 +1163,14 @@ struct ModelRenderer::Impl
         m_cameraDirty = true;
     }
 
-    void setPose(std::span<const matrix3x4_t> boneToModel, bool jiggle)
+    void setPose(std::span<const matrix3x4_t> boneToModel)
     {
         if (!boneToModel.empty() && (boneToModel.size() != m_mesh.bones.size() ||
             !std::ranges::all_of(boneToModel, [](const auto &m) { return m.IsValid(); })))
             throw std::invalid_argument("expected a finite bone-to-model matrix for every bone");
-        const bool simulate = jiggle && !boneToModel.empty();
-        if (simulate)
-        {
-            if (!m_settings || !m_settings->animation || m_settings->animation->BoneCount() != int(boneToModel.size()))
-                throw std::invalid_argument("host jiggle needs an animated model with matching bones");
-            for (const auto &m : boneToModel)
-            {
-                VMatrix inverse;
-                if (!VMatrix(m).InverseGeneral(inverse))
-                    throw std::invalid_argument("host jiggle needs invertible bone transforms");
-            }
-        }
-        if (simulate != !m_jiggleInput.empty())
-            m_settings->animation->ResetJiggleSimulation();
         m_hostPose = !boneToModel.empty();
-        if (simulate)
-        {
-            m_jiggleInput.assign(boneToModel.begin(), boneToModel.end());
-            stepHostJiggle();
-        }
-        else
-        {
-            m_jiggleInput.clear();
-            if (m_hostPose)
-                m_pose.assign(boneToModel.begin(), boneToModel.end());
-        }
-        m_geometryDirty = true;
-    }
-
-    void stepHostJiggle()
-    {
-        if (m_jiggleInput.empty())
-            return;
-        m_settings->animation->JiggleHostPose(m_jiggleInput, m_pose);
+        if (m_hostPose)
+            m_pose.assign(boneToModel.begin(), boneToModel.end());
         m_geometryDirty = true;
     }
 
@@ -1649,7 +1618,6 @@ struct ModelRenderer::Impl
     struct HostCamera { VMatrix view, projection; Vector eye; };
     std::optional<HostCamera> m_hostCamera;
     bool m_hostPose = false;
-    std::vector<matrix3x4_t> m_jiggleInput;
     bool plain() const { return m_indexCount && m_mesh.textures.empty() && m_vertexPath.empty(); }
     bool m_vertexLit = false;
     bool m_phong = false;
@@ -1765,8 +1733,7 @@ void ModelRenderer::setViewProjection(const VMatrix &view, const VMatrix &projec
     d->m_hostCamera = Impl::HostCamera{view, projection, eye};
     d->m_cameraDirty = true;
 }
-void ModelRenderer::setPose(std::span<const matrix3x4_t> boneToModel, bool jiggle) { d->setPose(boneToModel, jiggle); }
-void ModelRenderer::stepHostJiggle() { d->stepHostJiggle(); }
+void ModelRenderer::setPose(std::span<const matrix3x4_t> boneToModel) { d->setPose(boneToModel); }
 ViewportInspection::Camera ModelRenderer::camera() const { return d->camera(); }
 ViewportInspection ModelRenderer::inspect() const { return d->inspect(); }
 void ModelRenderer::boneLabels(const std::function<void(float, float, std::string_view)> &draw) const { d->boneLabels(draw); }

@@ -15,6 +15,7 @@ add_library(bonesetup
         bone_setup.cpp
         bone_utils.cpp
         jigglebones.cpp
+        jiggle_simulation.cpp
         )
 target_include_directories(bonesetup PUBLIC ../../../include)
 target_include_directories(bonesetup PRIVATE ../../../include/studiomdl)

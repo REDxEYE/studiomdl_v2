@@ -74,9 +74,6 @@ public:
     // Bone-to-model matrices for the current pose. `modelToView` is the camera transform jiggle bones react to.
     void SetUpBones(std::vector<matrix3x4_t> &boneToModel, const matrix3x4_t &modelToView = g_MatrixIdentity);
 
-    // Apply only jiggle rules to the supplied model pose; animated locals of descendants are preserved.
-    // Input has BoneCount() matrices. Simulation runs in model space, independent of the camera.
-    void JiggleHostPose(std::span<const matrix3x4_t> input, std::vector<matrix3x4_t> &output);
     void ResetJiggleSimulation();
 
     // The main model's jiggle rule of `bone`, and changing it in the viewer's copy of the MDL (SaveMdlJiggles writes

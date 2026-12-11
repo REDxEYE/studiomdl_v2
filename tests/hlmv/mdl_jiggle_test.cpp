@@ -140,33 +140,43 @@ void CheckYForward(const char *model)
     swing();
     Check(column(pose[tip], 2).Dot(left) < -0.05f, "turning off correction did not restore stock motion");
 
-    animation.ResetJiggleSimulation();
+    // The standalone simulation (pylib's JiggleSimulation) on a supplied pose, with the model's rule
+    const auto bytes = Read(model);
+    std::vector<int> parents(Hdr(bytes)->numbones);
+    for (size_t bone = 0; bone < parents.size(); ++bone)
+        parents[bone] = Hdr(bytes)->pBone(int(bone))->parent;
+    const auto tipRule = *animation.GetJiggle(tip);
+    std::vector<const JiggleParams *> rules(parents.size());
+    rules[tip] = &tipRule;
+    JiggleSimulation simulation;
+    float time = 0;
     auto input = rest;
-    animation.JiggleHostPose(input, pose);
+    pose.resize(input.size());
+    simulation.SolvePose(parents, rules, time, input, pose);
     for (int i = 1; i <= 12; ++i) {
         for (size_t bone = 0; bone < input.size(); ++bone)
             input[bone].SetOrigin(rest[bone].GetOrigin() + left * (i * 0.2f));
-        animation.Advance(1.f / 120, 0);
-        animation.JiggleHostPose(input, pose);
+        time += 1.f / 120;
+        simulation.SolvePose(parents, rules, time, input, pose);
     }
-    Check(samePose(pose[0], input[0]), "host root pose was replaced by the sequence");
-    Check(column(pose[tip], 2).Dot(left) < -0.05f, "jiggle did not respond to the host pose");
-    Check(samePose(pose[child], ConcatTransforms(pose[tip], childLocal)), "host child did not follow simulated parent");
+    Check(samePose(pose[0], input[0]), "a bone without a rule was moved");
+    Check(column(pose[tip], 2).Dot(left) < -0.05f, "jiggle did not respond to the supplied pose");
+    Check(samePose(pose[child], ConcatTransforms(pose[tip], childLocal)), "child did not follow the simulated parent");
     const auto last = pose;
-    animation.JiggleHostPose(input, pose);
-    Check(samePose(last[tip], pose[tip]) && samePose(last[child], pose[child]), "host jiggle stepped again without advance");
-    animation.ResetJiggleSimulation();
-    animation.JiggleHostPose(input, pose);
-    Check(samePose(pose[tip], input[tip]), "reset retained host jiggle velocity");
+    simulation.SolvePose(parents, rules, time, input, pose);
+    Check(samePose(last[tip], pose[tip]) && samePose(last[child], pose[child]), "stepped again at the same time");
+    simulation.Reset();
+    simulation.SolvePose(parents, rules, time, input, pose);
+    Check(samePose(pose[tip], input[tip]), "reset retained jiggle velocity");
 
     for (auto &bone : input)
         for (int row = 0; row < 3; ++row)
             for (int axis = 0; axis < 3; ++axis)
                 bone[row][axis] *= 1.5f + axis;
-    animation.ResetJiggleSimulation();
-    animation.JiggleHostPose(input, pose);
+    simulation.Reset();
+    simulation.SolvePose(parents, rules, time, input, pose);
     Check(samePose(pose[tip], input[tip]) && samePose(pose[child], input[child]),
-          "starting host jiggle stripped animated bone scale");
+          "starting the simulation stripped bone scale");
 }
 
 void CheckBake(const fs::path &source)

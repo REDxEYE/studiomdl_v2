@@ -832,9 +832,9 @@ void HeadlessViewer::setLights(std::span<const ViewerLight> lights, const Vector
     d->run([&] { d->settings.hostLighting = lighting; });
 }
 
-void HeadlessViewer::setPose(std::span<const matrix3x4_t> boneToModel, bool jiggle)
+void HeadlessViewer::setPose(std::span<const matrix3x4_t> boneToModel)
 {
-    d->run([&] { d->active().setPose(boneToModel, jiggle); });
+    d->run([&] { d->active().setPose(boneToModel); });
 }
 
 std::map<int, JiggleParams> HeadlessViewer::jiggles() const
@@ -852,20 +852,7 @@ std::map<int, JiggleParams> HeadlessViewer::jiggles() const
 void HeadlessViewer::setJiggle(int bone, const std::optional<JiggleParams> &params)
 {
     if (params)
-    {
-        const auto &p = *params;
-        constexpr auto flags = JiggleParams::Flexible | JiggleParams::Rigid | JiggleParams::YawConstraint |
-            JiggleParams::PitchConstraint | JiggleParams::AngleConstraint | JiggleParams::LengthConstraint | JiggleParams::BaseSpring;
-        const float values[] = {p.length, p.tipMass, p.yawStiffness, p.yawDamping, p.pitchStiffness, p.pitchDamping,
-            p.alongStiffness, p.alongDamping, p.angleLimit, p.minYaw, p.maxYaw, p.yawFriction, p.yawBounce, p.minPitch,
-            p.maxPitch, p.pitchFriction, p.pitchBounce, p.baseMass, p.baseStiffness, p.baseDamping, p.baseMinLeft,
-            p.baseMaxLeft, p.baseLeftFriction, p.baseMinUp, p.baseMaxUp, p.baseUpFriction, p.baseMinForward,
-            p.baseMaxForward, p.baseForwardFriction};
-        const auto tip = p.flags & (JiggleParams::Flexible | JiggleParams::Rigid);
-        if ((p.flags & ~flags) || tip == (JiggleParams::Flexible | JiggleParams::Rigid) ||
-            (tip && p.length <= 0) || !std::ranges::all_of(values, [](float v) { return std::isfinite(v); }))
-            throw std::invalid_argument("invalid jiggle flags, tip length, or non-finite parameter");
-    }
+        ValidateJiggleParams(*params);
     d->run([&] {
         const auto &anim = d->settings.animation;
         const auto current = anim ? anim->GetJiggle(bone) : std::nullopt;
@@ -917,11 +904,7 @@ void HeadlessViewer::advance(float seconds)
         if (!std::isfinite(seconds) || seconds < 0)
             throw std::invalid_argument("advance needs a finite, non-negative time step");
         if (auto &animation = d->settings.animation; animation && seconds > 0)
-        {
             animation->Advance(seconds, d->settings.speedScale);
-            if (d->renderer)
-                d->renderer->stepHostJiggle();
-        }
     });
 }
 

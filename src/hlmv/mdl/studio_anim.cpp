@@ -1,8 +1,6 @@
 #include "studio_anim.h"
 
 #include <algorithm>
-#include <array>
-#include <bitset>
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -17,7 +15,7 @@
 #include "bone_accessor.h"
 #include "studiomdl/bone_setup.h"
 #include "tier1/keyvalues.h"
-#include "jigglebones.h"
+#include "jiggle_simulation.h"
 #include "tier1_v2/math_utils.hpp"
 #include "tier1_v2/path_utils.hpp"
 #include "tier1_v2/string_utils.hpp"
@@ -174,56 +172,13 @@ struct alignas(16) StudioAnimation::Impl {
     int framecounter = 0;
     float prevIKCycles[5] = {};
     CIKContext ik;
-    CJiggleBones jiggle;
-    // Repaints between clock ticks (camera drags) must not step the simulation: CJiggleBones clamps a zero
-    // time step up to 1 ms, so each extra step turns the camera's motion into huge velocities.
-    std::array<float, MAXSTUDIOBONES> jiggleTime;
-    std::bitset<MAXSTUDIOBONES> jiggleUsesY;
-    matrix3x4a_t jiggleOffset[MAXSTUDIOBONES]; // goal-to-jiggled, from the last step
+    JiggleSimulation jiggle;
     BoneVector pos[MAXSTUDIOBONES];
     BoneQuaternionAligned q[MAXSTUDIOBONES];
     matrix3x4a_t boneToWorld[MAXSTUDIOBONES];
 
-    Impl() { jiggleTime.fill(-1); }
-
-    void ResetJiggle(int bone) {
-        auto &states = jiggle.m_jiggleBoneState;
-        FOR_EACH_LL(states, i) {
-            if (states[i].bone == bone) {
-                states.Remove(i);
-                break;
-            }
-        }
-        jiggleTime[bone] = -1;
-    }
-
-    void SolveJiggle(int bone, const mstudiobone_t &rule, const matrix3x4_t &goal, const matrix3x4_t &space,
-                     std::optional<matrix3x4_t> &inverseSpace) {
-        if (realtime != jiggleTime[bone]) {
-            if (!inverseSpace)
-                inverseSpace = InverseAffine(space);
-            matrix3x4a_t goalInSpace, result, inverseGoal;
-            ConcatTransforms(space, goal, goalInSpace);
-            const bool yForward = jiggleUsesY.test(bone);
-            if (yForward)
-                for (int row = 0; row < 3; ++row) {
-                    std::swap(goalInSpace[row][1], goalInSpace[row][2]);
-                    goalInSpace[row][1] = -goalInSpace[row][1];
-                }
-            result = goalInSpace;
-            jiggle.BuildJiggleTransformations(bone, realtime, static_cast<const mstudiojigglebone_t*>(rule.pProcedure()),
-                                              goalInSpace, result, false);
-            if (yForward)
-                for (int row = 0; row < 3; ++row) {
-                    std::swap(result[row][1], result[row][2]);
-                    result[row][2] = -result[row][2];
-                }
-            jiggleTime[bone] = realtime;
-            const auto jiggled = ConcatTransforms(*inverseSpace, result);
-            MatrixInvert(goal, inverseGoal);
-            ConcatTransforms(inverseGoal, jiggled, jiggleOffset[bone]);
-        }
-        ConcatTransforms(goal, jiggleOffset[bone], boneToWorld[bone]);
+    static const JiggleParams &Rule(const mstudiobone_t &bone) {
+        return *static_cast<const JiggleParams *>(bone.pProcedure()); // JiggleParams is mstudiojigglebone_t's layout
     }
 
     ~Impl() {
@@ -617,7 +572,7 @@ void StudioAnimation::SetUpBones(std::vector<matrix3x4_t> &boneToModel, const ma
                 goalMX = bonematrix;
             else
                 ConcatTransforms(d->boneToWorld[pbones[i].parent], bonematrix, goalMX);
-            d->SolveJiggle(i, pbones[i], goalMX, modelToView, toModel);
+            d->boneToWorld[i] = d->jiggle.Solve(i, Impl::Rule(pbones[i]), d->realtime, goalMX, modelToView, toModel);
         }
         else if (pbones[i].parent == -1)
             d->boneToWorld[i] = bonematrix;
@@ -635,39 +590,7 @@ void StudioAnimation::SetUpBones(std::vector<matrix3x4_t> &boneToModel, const ma
 }
 
 void StudioAnimation::ResetJiggleSimulation() {
-    d->jiggle.m_jiggleBoneState.RemoveAll();
-    d->jiggleTime.fill(-1);
-}
-
-void StudioAnimation::JiggleHostPose(std::span<const matrix3x4_t> input, std::vector<matrix3x4_t> &output) {
-    const auto *hdr = d->hosts.models.front()->hdr();
-    if (input.size() != size_t(hdr->numbones))
-        throw std::invalid_argument("host pose does not match the animation skeleton");
-    std::bitset<MAXSTUDIOBONES> affected;
-    std::optional<matrix3x4_t> inverseSpace = g_MatrixIdentity;
-    for (int i = 0; i < hdr->numbones; ++i) {
-        const auto &bone = *hdr->pBone(i);
-        auto goal = input[i];
-        if (bone.parent >= 0 && affected.test(bone.parent)) {
-            const auto local = ConcatTransforms(InverseAffine(input[bone.parent]), goal);
-            goal = ConcatTransforms(d->boneToWorld[bone.parent], local);
-            affected.set(i);
-        }
-        if (bone.proctype == ProcBoneType::Jiggle && bone.procindex &&
-            HasFlag(bone.flags, BoneFlags::AlwaysProcedural)) {
-            // The solver assumes a rigid frame. Reapply the host's scale/shear after solving its rotation.
-            const auto forward = goal.GetColumn(UP_AXIS).Normalized();
-            const auto left = CrossProduct(goal.GetColumn(LEFT_AXIS), forward).Normalized();
-            matrix3x4_t rigid;
-            rigid.Init(left, CrossProduct(forward, left), forward, goal.GetOrigin());
-            d->SolveJiggle(i, bone, rigid, g_MatrixIdentity, inverseSpace);
-            d->boneToWorld[i] = ConcatTransforms(d->boneToWorld[i], ConcatTransforms(MatrixInvert(rigid), goal));
-            affected.set(i);
-        } else {
-            d->boneToWorld[i] = goal;
-        }
-    }
-    output.assign(d->boneToWorld, d->boneToWorld + hdr->numbones);
+    d->jiggle.Reset();
 }
 
 std::optional<JiggleParams> StudioAnimation::GetJiggle(int bone) const {
@@ -692,21 +615,18 @@ bool StudioAnimation::SetJiggle(int bone, const std::optional<JiggleParams> &par
         d->hdr.setBoneFlags(bone, BoneFlags::AlwaysProcedural);
     else
         d->hdr.clearBoneFlags(bone, BoneFlags::AlwaysProcedural);
-    if (!params) {
-        d->jiggleUsesY.reset(bone);
-        d->ResetJiggle(bone);
-    } else if (added)
-        d->ResetJiggle(bone);
+    if (!params)
+        d->jiggle.SetYForward(bone, false);
+    if (!params || added)
+        d->jiggle.Reset(bone);
     return true;
 }
 
 bool StudioAnimation::JiggleUsesYForward(int bone) const {
-    return bone >= 0 && bone < d->hdr.numbones() && d->jiggleUsesY.test(bone);
+    return bone >= 0 && bone < d->hdr.numbones() && d->jiggle.UsesYForward(bone);
 }
 
 void StudioAnimation::SetJiggleYForward(int bone, bool enabled) {
-    if (!GetJiggle(bone) || JiggleUsesYForward(bone) == enabled)
-        return;
-    d->jiggleUsesY.set(bone, enabled);
-    d->ResetJiggle(bone);
+    if (GetJiggle(bone))
+        d->jiggle.SetYForward(bone, enabled);
 }

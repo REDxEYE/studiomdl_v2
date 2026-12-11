@@ -103,8 +103,8 @@ public:
     void setLight(const Vector &direction, const Vector &color, const Vector &ambient);
     // Replace direct lights (0..4) and ambient. All vectors are model-space, colours linear RGB.
     void setLights(std::span<const ViewerLight> lights, const Vector &ambient);
-    // Empty returns to the sequence pose. Jiggle layers model-space simulation on top of a non-empty pose.
-    void setPose(std::span<const matrix3x4_t> boneToModel, bool jiggle = false);
+    // Empty returns to the sequence pose.
+    void setPose(std::span<const matrix3x4_t> boneToModel);
     void setFlexControllers(std::span<const float> values); // controller units, one per controller
     void setSequence(int sequence);
     void advance(float seconds); // animation clock, jiggle bones and material proxies follow it

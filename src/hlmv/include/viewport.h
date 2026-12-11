@@ -146,9 +146,8 @@ public:
     // Host camera, replacing the orbit camera until the next setCamera: OpenGL-convention view (model to eye) and
     // projection (clip depth -1..1) matrices in model units.
     void setViewProjection(const VMatrix &view, const VMatrix &projection);
-    // Bone-to-model override; empty returns to animation. With jiggle, advance the animation clock and call stepHostJiggle.
-    void setPose(std::span<const matrix3x4_t> boneToModel, bool jiggle = false);
-    void stepHostJiggle();
+    // Bone-to-model override; empty returns to animation.
+    void setPose(std::span<const matrix3x4_t> boneToModel);
     ViewportInspection inspect() const;
     void boneLabels(const std::function<void(float, float, std::string_view)> &draw) const;
 
