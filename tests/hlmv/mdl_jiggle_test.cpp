@@ -90,6 +90,53 @@ struct TempDir
     ~TempDir() { std::error_code ec; fs::remove_all(path, ec); }
 };
 
+void CheckRigidTip()
+{
+    const matrix3x4_t identity(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0);
+    // Local Z points along world X, so gravity swings a stationary horizontal bone.
+    const matrix3x4_t goal(0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0);
+    JiggleSimulation simulation;
+    std::optional<matrix3x4_t> inverse;
+    JiggleParams rule;
+    rule.flags = JiggleParams::Rigid | JiggleParams::LengthConstraint;
+    rule.tipMass = 100;
+    auto step = [&](int frame) { return simulation.Solve(0, rule, frame / 60.f, goal, identity, inverse); };
+    step(0);
+    const auto falling = step(1);
+    Check(falling[2][2] < -0.001f, "gravity did not move a rigid tip");
+    rule.tipMass = 0;
+    Check(step(2)[2][2] < falling[2][2], "rigid tip lost its momentum without gravity");
+
+    simulation.Reset();
+    rule.flags |= JiggleParams::PitchConstraint;
+    rule.minPitch = -0.1f;
+    rule.maxPitch = 0.1f;
+    rule.tipMass = 100;
+    rule.pitchBounce = 1;
+    constexpr int impact = 8; // includes SFM's initial 1 ms gravity step
+    for (int i = 0; i < impact; ++i)
+        step(i);
+    const float limit = -std::sin(0.1f);
+    Check(std::abs(step(impact)[2][2] - limit) < 1e-4f, "rigid tip missed the pitch limit");
+    rule.tipMass = 0;
+    Check(step(impact + 1)[2][2] > limit + 0.01f, "SFM pitch bounce did not reverse the tip");
+    Check(std::abs(step(60)[2][2]) < 1e-5f, "a long gap did not reset the tip");
+
+    // Rotate the same pendulum about its length: gravity now drives yaw instead of pitch.
+    const matrix3x4_t yawGoal(0, 0, 1, 0, 0, -1, 0, 0, 1, 0, 0, 0);
+    simulation.Reset();
+    rule.flags = JiggleParams::Rigid | JiggleParams::LengthConstraint | JiggleParams::YawConstraint;
+    rule.minYaw = -0.1f;
+    rule.maxYaw = 0.1f;
+    rule.tipMass = 100;
+    rule.yawBounce = 1;
+    for (int i = 0; i <= impact; ++i)
+        simulation.Solve(0, rule, i / 60.f, yawGoal, identity, inverse);
+    rule.tipMass = 0;
+    const auto stopped = simulation.Solve(0, rule, (impact + 1) / 60.f, yawGoal, identity, inverse);
+    Check(std::abs(stopped[2][2] - limit) < 1e-4f, "SFM yaw limit should not bounce");
+}
+
 void CheckYForward(const char *model)
 {
     StudioAnimation animation(model);
@@ -284,6 +331,7 @@ void CheckBake(const fs::path &source)
 
 int main(int argc, char **argv)
 {
+    CheckRigidTip();
     if (argc > 1) {
         CheckYForward(argv[1]);
         CheckBake(argv[1]);

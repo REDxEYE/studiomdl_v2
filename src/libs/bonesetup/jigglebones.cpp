@@ -1,6 +1,6 @@
 //===== Copyright (c) 1996-2005, Valve Corporation, All rights reserved. ======//
 //
-// Purpose: Physics-based "jiggle bone" simulation (ported from CS:GO public/jigglebones.cpp).
+// Purpose: Physics-based "jiggle bone" simulation matching SFM's tf/bin/client.dll.
 //          Debug overlay drawing and client-only code is removed.
 //
 //===========================================================================//
@@ -9,7 +9,7 @@
 #include "jigglebones.h"
 
 //-----------------------------------------------------------------------------
-// CS:GO ConVars, fixed at their default values:
+// SFM ConVars, fixed at their default values:
 //   cl_jiggle_bone_invert "0", cl_jiggle_bone_sanity "1"
 // (cl_jiggle_bone_debug* only drive the removed debug overlays.)
 //-----------------------------------------------------------------------------
@@ -145,53 +145,24 @@ void CJiggleBones::BuildJiggleTransformations( int boneIndex, float currenttime,
 
 		if ( HasFlag( jiggleInfo->flags, JiggleBoneFlags::IsFlexible ) )
 		{
-			// We want to run the simulation for this part of the jiggle with smaller time steps.
-			static const float MIN_DELTA_T_PER_ITERATION = 1.0f / 120.0f;
-			for (float deltaTLeft = deltaT; deltaTLeft > 0.0f; deltaTLeft -= MIN_DELTA_T_PER_ITERATION )
+			const Vector error = goalTip - data->tipPos;
+			const float yawAccel = jiggleInfo->yawStiffness * DotProduct( goalLeft, error )
+			                     - jiggleInfo->yawDamping * DotProduct( goalLeft, data->tipVel );
+			const float pitchAccel = jiggleInfo->pitchStiffness * DotProduct( goalUp, error )
+			                       - jiggleInfo->pitchDamping * DotProduct( goalUp, data->tipVel );
+			data->tipAccel += yawAccel * goalLeft + pitchAccel * goalUp;
+
+			if ( !HasFlag( jiggleInfo->flags, JiggleBoneFlags::HasLengthConstraint ) )
 			{
-				float usableDeltaT = deltaTLeft > MIN_DELTA_T_PER_ITERATION ? MIN_DELTA_T_PER_ITERATION : deltaTLeft;
-				// decompose into local coordinates
-				Vector error = goalTip - data->tipPos;
-
-				Vector localError;
-				localError.x = DotProduct( goalLeft, error );
-				localError.y = DotProduct( goalUp, error );
-				localError.z = DotProduct( goalForward, error );
-
-				Vector localVel;
-				localVel.x = DotProduct( goalLeft, data->tipVel );
-				localVel.y = DotProduct( goalUp, data->tipVel );
-				localVel.z = 0.0f; // TODO: this was uninitialized, but is being used
-
-				// yaw spring
-				float yawAccel = jiggleInfo->yawStiffness * localError.x - jiggleInfo->yawDamping * localVel.x;
-
-				// pitch spring
-				float pitchAccel = jiggleInfo->pitchStiffness * localError.y - jiggleInfo->pitchDamping * localVel.y;
-
-				if ( HasFlag( jiggleInfo->flags, JiggleBoneFlags::HasLengthConstraint ) )
-				{
-					// drive tip towards goal tip position	
-					data->tipAccel += yawAccel * goalLeft + pitchAccel * goalUp;
-				}
-				else
-				{
-					// allow flex along length of spring
-					localVel.z = DotProduct( goalForward, data->tipVel );
-
-					// along spring
-					float alongAccel = jiggleInfo->alongStiffness * localError.z - jiggleInfo->alongDamping * localVel.z;
-
-					// drive tip towards goal tip position	
-					data->tipAccel += yawAccel * goalLeft + pitchAccel * goalUp + alongAccel * goalForward;
-				}
-
-				// simple euler integration		
-				data->tipVel += data->tipAccel * usableDeltaT;
-				data->tipPos += data->tipVel * usableDeltaT;
+				const float alongAccel = jiggleInfo->alongStiffness * DotProduct( goalForward, error )
+				                       - jiggleInfo->alongDamping * DotProduct( goalForward, data->tipVel );
+				data->tipAccel += alongAccel * goalForward;
 			}
-
 		}
+
+		// Rigid tips skip the springs, not gravity or inertia.
+		data->tipVel += data->tipAccel * deltaT;
+		data->tipPos += data->tipVel * deltaT;
 
 		// clear this timestep's accumulated accelerations
 		data->tipAccel = vec3_origin;		
@@ -207,11 +178,6 @@ void CJiggleBones::BuildJiggleTransformations( int boneIndex, float currenttime,
 			localAlong.x = DotProduct( goalLeft, along );
 			localAlong.y = DotProduct( goalUp, along );
 			localAlong.z = DotProduct( goalForward, along );
-
-			Vector localVel;
-			localVel.x = DotProduct( goalLeft, data->tipVel );
-			localVel.y = DotProduct( goalUp, data->tipVel );
-			localVel.z = DotProduct( goalForward, data->tipVel );
 
 			if ( HasFlag( jiggleInfo->flags, JiggleBoneFlags::HasYawConstraint ) )
 			{
@@ -281,26 +247,17 @@ void CJiggleBones::BuildJiggleTransformations( int boneIndex, float currenttime,
 					// clip to limit plane
 					data->tipPos = goalBasePosition + limitAlong.y * limitUp + limitAlong.z * limitForward;
 
-					// yaw friction - rubbing along limit plane
-					Vector limitVel;
-					limitVel.x = 0.0f; // TODO: this was uninitialized, and is used when yawBounce is non-zero!
-					limitVel.y = DotProduct( limitUp, data->tipVel );
-					limitVel.z = DotProduct( limitForward, data->tipVel );
-
-					data->tipAccel -= jiggleInfo->yawFriction * (limitVel.y * limitUp + limitVel.z * limitForward);
-
-					// update velocity reaction to hitting constraint
-					data->tipVel = -jiggleInfo->yawBounce * limitVel.x * limitLeft + limitVel.y * limitUp + limitVel.z * limitForward;
+					// SFM keeps sliding along the yaw plane; its yaw bounce multiplier is -0.0f.
+					const Vector slide = DotProduct( limitUp, data->tipVel ) * limitUp
+					                   + DotProduct( limitForward, data->tipVel ) * limitForward;
+					data->tipAccel -= jiggleInfo->yawFriction * slide;
+					data->tipVel = slide;
 
 					// update along vectors for use by pitch constraint
 					along = data->tipPos - goalBasePosition;
 					localAlong.x = DotProduct( goalLeft, along );
 					localAlong.y = DotProduct( goalUp, along );
 					localAlong.z = DotProduct( goalForward, along );
-
-					localVel.x = DotProduct( goalLeft, data->tipVel );
-					localVel.y = DotProduct( goalUp, data->tipVel );
-					localVel.z = DotProduct( goalForward, data->tipVel );
 				}
 			}
 
@@ -373,16 +330,10 @@ void CJiggleBones::BuildJiggleTransformations( int boneIndex, float currenttime,
 					// clip to limit plane
 					data->tipPos = goalBasePosition + limitAlong.x * limitLeft + limitAlong.z * limitForward;
 
-					// pitch friction - rubbing along limit plane
-					Vector limitVel;
-					limitVel.x = 0.0f; // TODO: this was uninitialized, but is being used
-					limitVel.y = DotProduct( limitUp, data->tipVel );
-					limitVel.z = DotProduct( limitForward, data->tipVel );
-
-					data->tipAccel -= jiggleInfo->pitchFriction * (limitVel.x * limitLeft + limitVel.z * limitForward);
-
-					// update velocity reaction to hitting constraint
-					data->tipVel = limitVel.x * limitLeft - jiggleInfo->pitchBounce * limitVel.y * limitUp + limitVel.z * limitForward;
+					// SFM drops the left component of velocity at a pitch limit, not the position.
+					const Vector slide = DotProduct( limitForward, data->tipVel ) * limitForward;
+					data->tipAccel -= jiggleInfo->pitchFriction * slide;
+					data->tipVel = slide - jiggleInfo->pitchBounce * DotProduct( limitUp, data->tipVel ) * limitUp;
 				}
 			}
 		}

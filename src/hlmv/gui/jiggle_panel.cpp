@@ -6,10 +6,24 @@
 #include <algorithm>
 #include <format>
 #include <numbers>
+#include <optional>
 
 namespace {
 using Rule = JiggleParams;
 constexpr float Degrees = 180.f / std::numbers::pi_v<float>;
+
+struct TipPreset {
+    const char *name;
+    float stiffness, damping, degrees;
+};
+constexpr TipPreset Presets[] = {
+    {"Soft tissue", 100, 5, 20},
+    {"Ears", 150, 7, 30},
+    {"Hair", 50, 5, 45},
+    {"Tail segments", 80, 6, 25},
+    {"Loose accessories", 40, 3, 60},
+    {"Stiff antenna", 400, 12, 15},
+};
 }
 
 struct JigglePanel::State
@@ -22,7 +36,9 @@ struct JigglePanel::State
     QcFormView::ListField list;
     QcFormView::CheckField enabled, highlight;
     QcFormView::CheckField yForward;
-    QcFormView::ButtonField revert, save;
+    QcFormView::ButtonField revert, save, copy, paste;
+    QcFormView::ChoiceField preset;
+    std::optional<Rule> clipboard;
     QcFormView::Text status;
     struct Field {
         QcFormView::NumberField control;
@@ -95,7 +111,11 @@ struct JigglePanel::State
         const bool current = bone >= 0 && editor.Rule(bone).has_value();
         const auto rule = current ? *editor.Rule(bone) : Rule{};
         enabled.set(current);
-        enabled.enable(bone >= 0 && editor.State(bone) != JiggleState::OtherProcedural);
+        const bool editable = bone >= 0 && editor.State(bone) != JiggleState::OtherProcedural && !reloadFailed;
+        enabled.enable(editable);
+        preset.show(editable);
+        copy.enable(current);
+        paste.enable(editable && clipboard.has_value());
         highlight.enable(bone >= 0 || highlighting);
         yForward.set(PendingAxis(bone));
         yForward.enable(current && settings->animation && !reloadFailed);
@@ -175,7 +195,7 @@ JigglePanel::JigglePanel(QcFormView &view, std::function<void()> redraw, std::fu
         s->filter = text;
         s->Update();
     });
-    s->list = view.AddList({1, 0, 2, 2}, [s](int row) {
+    s->list = view.AddList({1, 0, 2, 3}, [s](int row) {
         s->bone = row >= 0 && size_t(row) < s->rows.size() ? s->rows[row] : -1;
         s->Highlight();
         s->Fields();
@@ -255,7 +275,36 @@ JigglePanel::JigglePanel(QcFormView &view, std::function<void()> redraw, std::fu
         field(page, 5, 0, "Limit (°):", &Rule::angleLimit, 1, mode | Rule::AngleConstraint, Angle);
     };
 
-    constexpr QcCell book{1, 2, 5, 2};
+    s->preset = view.AddChoice({1, 2, 3}, "Flexible tip:", [s](int index) {
+        s->preset.select(0);
+        if (index <= 0)
+            return;
+        const auto &preset = Presets[index - 1];
+        auto rule = s->editor.Rule(s->bone).value_or(Rule{});
+        if (!(rule.flags & Rule::Flexible))
+            SetJiggleFlag(rule, Rule::Flexible, true);
+        rule.yawStiffness = rule.pitchStiffness = preset.stiffness;
+        rule.yawDamping = rule.pitchDamping = preset.damping;
+        rule.yawFriction = rule.pitchFriction = rule.yawBounce = rule.pitchBounce = 0;
+        rule.flags |= Rule::AngleConstraint;
+        rule.angleLimit = preset.degrees / Degrees;
+        s->Applied(s->editor.Apply(s->bone, rule, s->settings->animation.get()));
+        s->Fields();
+    });
+    std::vector<std::string> names{"Apply preset..."};
+    for (const auto &preset : Presets)
+        names.emplace_back(preset.name);
+    s->preset.set(names);
+    s->copy = view.AddButton({1, 5}, "Copy settings", [s] {
+        s->clipboard = s->editor.Rule(s->bone);
+        s->Fields();
+    });
+    s->paste = view.AddButton({1, 6}, "Paste settings", [s] {
+        s->Applied(s->editor.Apply(s->bone, s->clipboard, s->settings->animation.get()));
+        s->Fields();
+    });
+
+    constexpr QcCell book{2, 2, 5, 2};
     auto &flexible = view.AddPage(book, "Flexible");
     toggle(flexible, {0, 0, 4}, "Enable flexible tip", Rule::Flexible);
     flexible.AddLabel({1, 0})("Tip");
@@ -296,7 +345,7 @@ JigglePanel::JigglePanel(QcFormView &view, std::function<void()> redraw, std::fu
         field(base, 3, i + 1, "Max:", a.max, .5f, Rule::BaseSpring, Signed, rgb);
         field(base, 4, i + 1, "Friction:", a.friction, .1f, Rule::BaseSpring, Positive, rgb);
     }
-    s->status = view.AddLabel({3, 0, 7});
+    s->status = view.AddLabel({4, 0, 7});
     s->Fields();
     s->Update();
 }
