@@ -1,0 +1,9 @@
+Valve SDK provenance notice
+
+This project incorporates and modifies code originating from Valve's Source SDK. Copyright (c) Valve Corporation. All rights reserved. Valve-derived code and modifications to it remain subject to the applicable original SDK terms; the MIT license does not grant rights to that material. Preserve all original copyright and legal notices.
+
+Public Source 1 SDK reference (verify against the actual source revision):
+https://github.com/ValveSoftware/source-sdk-2013/blob/master/LICENSE
+https://github.com/ValveSoftware/source-sdk-2013/blob/master/thirdpartylegalnotices.txt
+
+The exact SDK provenance, including the TOGL shader translator, has not been established. This notice is not a substitute for the applicable Valve license or its required third-party legal notices. Do not distribute Valve-derived code or binaries until those terms and permissions have been verified and the required original files included.

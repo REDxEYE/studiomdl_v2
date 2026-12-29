@@ -1,0 +1,9 @@
+THIRD-PARTY NOTICES — studiomdl_v2
+
+The root MIT license applies only to original material for which REDxEYE has authority to grant that license. It does not apply to third-party material, Valve-derived code or modifications subject to upstream terms. Original notices and applicable upstream terms take precedence for those components.
+
+Valve Source SDK — see licenses/Valve-SDK-PROVENANCE.txt. Includes Valve-derived compiler and supporting libraries; exact provenance and applicable terms must be confirmed.
+meshoptimizer — vendored subset identified as 1.3 in CMake, or host-provided version; MIT. Included license uses the verified 1.2 copyright notice; confirm against the vendored revision.
+Optional components: liblzma (XZ Utils), Qt 6, wxWidgets, OpenGL and platform libraries. Collect exact version-specific licenses and notices for redistributed components, including any vendored code and shader translator dependencies.
+
+Release status: preliminary notice bundle; not a complete redistribution compliance package. Verify copyright year/holder, upstream license files, transitive dependencies and applicable Valve permissions before publishing.
