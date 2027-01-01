@@ -21,10 +21,12 @@
 
 #undef GetCurrentDirectory
 
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <cmath>
+#include <limits>
 #include <vector>
 #include "common/cmdlib.h"
 #include "common/scriplib.h"
@@ -545,11 +547,6 @@ void ClampMaxVerticesPerModel(StudioMdlState &ctx, s_source_t* pOrigSource) {
 
     MdlWarning("model has too many verts, cutting into multiple models\n");
 
-    std::vector<CClampedSource> newSource;
-
-    int ns = 0;
-    newSource.emplace_back().Init(pOrigSource->numvertices, pOrigSource);
-
     // Flex optimization: only meshes with flexes count against the engine's flex cache, so faces a flex can move are
     // put into the first pieces and the static faces into pieces of their own, which then carry no flex data.
     // Without it there is one pass over all faces, in source order.
@@ -579,58 +576,147 @@ void ClampMaxVerticesPerModel(StudioMdlState &ctx, s_source_t* pOrigSource) {
         bSortByFlex = bAnyMoving && bAnyStatic;
     }
 
-    const int nPasses = bSortByFlex ? 2 : 1;
-    for (int pass = 0; pass < nPasses; pass++) {
-        const bool bMovingPass = (pass == 0);
-        if (pass == 1 && !newSource[ns].m_face.empty()) {
-            // static faces never share a piece with moving ones; this also keeps the faces of every mesh of a piece
-            // contiguous (each pass walks the meshes in order)
-            ns = std::ssize(newSource);
-            newSource.emplace_back().Init(pOrigSource->numvertices, pOrigSource);
-        }
+    // Reuse the same piece builder for the original order and the flex-grouped candidate.
+    auto buildPieces = [&](const std::vector<int> &faceOrder) {
+        std::vector<CClampedSource> pieces;
+        auto startPiece = [&] { pieces.emplace_back().Init(pOrigSource->numvertices, pOrigSource); };
+        startPiece();
+        for (int pass = 0; pass < (bSortByFlex ? 2 : 1); ++pass) {
+            if (pass == 1)
+                startPiece(); // Static faces never share a piece with moving ones.
 
-        // Every piece has the original's meshes (same order and materials), so every face stays in the mesh of its
-        // material and the per-material bookkeeping (texmap) of the original source is preserved.
-        for (int nMesh = 0; nMesh < pOrigSource->meshes.size(); nMesh++) {
-            const s_mesh_t* pOrigMesh = &pOrigSource->meshes[nMesh];
-            for (int faceId = pOrigMesh->faceoffset; faceId < pOrigMesh->faceoffset + pOrigMesh->numfaces; faceId++) {
-                // make sure all the total for all the meshes in the model don't go over limit
-                const s_face_t &origFace = pOrigSource->face[faceId];
-                if (bSortByFlex && isMovingFace(pOrigMesh, origFace) != bMovingPass)
-                    continue;
-                int nVertsInFace = (origFace.d == 0) ? 3 : 4;
-                if ((std::ssize(newSource[ns].m_vertex) + nVertsInFace) > ctx.options.maxVertexClamp) {
-                    // go to the next model
-                    ns = std::ssize(newSource);
-                    newSource.emplace_back().Init(pOrigSource->numvertices, pOrigSource);
-                }
+            // Preserve mesh slots/materials and keep each mesh's faces and vertices contiguous.
+            for (int nMesh = 0; nMesh < std::ssize(pOrigSource->meshes); ++nMesh) {
+                const auto &mesh = pOrigSource->meshes[nMesh];
+                for (int i = mesh.faceoffset; i < mesh.faceoffset + mesh.numfaces; ++i) {
+                    const auto &origFace = pOrigSource->face[faceOrder.empty() || pass == 1 ? i : faceOrder[i]];
+                    if (bSortByFlex && isMovingFace(&mesh, origFace) != (pass == 0))
+                        continue;
+                    const int corners = origFace.d ? 4 : 3;
+                    if (std::ssize(pieces.back().m_vertex) + corners > ctx.options.maxVertexClamp)
+                        startPiece();
 
-                // build face
-                s_face_t face;
-                face.a = newSource[ns].AddNewVert(pOrigSource, origFace.a, nMesh, nMesh);
-                face.b = newSource[ns].AddNewVert(pOrigSource, origFace.b, nMesh, nMesh);
-                face.c = newSource[ns].AddNewVert(pOrigSource, origFace.c, nMesh, nMesh);
-                if (nVertsInFace == 4) {
-                    face.d = newSource[ns].AddNewVert(pOrigSource, origFace.d, nMesh, nMesh);
-                    if (face.d == 0) {
-                        // d == 0 means "triangle" in s_face_t, but this quad's last vertex is the first vertex of the
-                        // mesh in this piece: rotate the quad (keeps the winding) so that it stays a quad
+                    auto &piece = pieces.back();
+                    s_face_t face;
+                    face.a = piece.AddNewVert(pOrigSource, origFace.a, nMesh, nMesh);
+                    face.b = piece.AddNewVert(pOrigSource, origFace.b, nMesh, nMesh);
+                    face.c = piece.AddNewVert(pOrigSource, origFace.c, nMesh, nMesh);
+                    face.d = corners == 4 ? piece.AddNewVert(pOrigSource, origFace.d, nMesh, nMesh) : 0;
+                    if (corners == 4 && face.d == 0) {
+                        // Zero in d means triangle. Rotate the quad without changing winding.
                         face.d = face.c;
                         face.c = face.b;
                         face.b = face.a;
                         face.a = 0;
                     }
+                    auto &dstMesh = piece.m_meshes[nMesh];
+                    if (dstMesh.numfaces++ == 0)
+                        dstMesh.faceoffset = std::ssize(piece.m_face);
+                    piece.m_face.push_back(face);
                 }
-                else {
-                    face.d = 0;
-                }
+            }
+        }
+        return pieces;
+    };
 
-                s_mesh_t &dstMesh = newSource[ns].m_meshes[nMesh];
-                if (dstMesh.numfaces == 0) {
-                    dstMesh.faceoffset = std::ssize(newSource[ns].m_face);
+    auto newSource = buildPieces({});
+    // Only regroup indexed DMX flexes. Legacy/external flex sources cannot be scored from this vertex map.
+    if (newSource.size() > 1 && !pOrigSource->m_FlexKeys.empty() && ctx.options.flexOptimizeMode != FLEXOPT_OFF &&
+        ctx.body.ScriptLODs.size() <= 1 && !(ctx.header.gflags & STUDIOHDR_FLAGS_SUBDIVISION_SURFACE)) {
+        int model = -1;
+        for (int i = 0; i < std::ssize(ctx.body.model); ++i) {
+            if (ctx.body.model[i]->source != pOrigSource)
+                continue;
+            if (model >= 0 || !ctx.body.model[i]->eyeballs.empty()) {
+                model = -1; // Shared or eyeball models rely on the original piece layout.
+                break;
+            }
+            model = i;
+        }
+        std::vector<std::span<const s_vertanim_t>> keys;
+        if (model >= 0 && std::ranges::none_of(ctx.flex.flexkeys, [&](const auto &key) {
+                return key.imodel == model && key.source != pOrigSource;
+            })) {
+            for (const auto &key : pOrigSource->m_FlexKeys) {
+                const auto *anim = FindSourceAnim(pOrigSource, key.animationname.view());
+                if (!anim || !anim->newStyleVertexAnimations) {
+                    keys.clear();
+                    break;
                 }
-                newSource[ns].m_face.push_back(face);
-                dstMesh.numfaces++;
+                if (anim->numvanims[key.frame])
+                    keys.emplace_back(anim->vanim[key.frame], anim->numvanims[key.frame]);
+            }
+        }
+        if (!keys.empty()) {
+            constexpr size_t noKey = std::numeric_limits<size_t>::max();
+            std::vector<size_t> primary(pOrigSource->numvertices, noKey);
+            // Prefer localized keys over broad keys when a vertex belongs to both.
+            std::ranges::stable_sort(keys, {}, [](auto key) { return key.size(); });
+            for (size_t k = 0; k < keys.size(); ++k)
+                for (const auto &delta : keys[k])
+                    primary[delta.vertex] = std::min(primary[delta.vertex], k);
+
+            if (moving.empty())
+                moving = FlexOptimizeMovingVertices(ctx, pOrigSource);
+            auto score = [&](const std::vector<CClampedSource> &pieces) {
+                // Piece zero keeps its original registrations. Additional pieces register only keys with a delta.
+                size_t copiedKeys = 0, cache = 0, extraCache = 0;
+                for (size_t i = 0; i < pieces.size(); ++i) {
+                    const auto &piece = pieces[i];
+                    if (i != 0)
+                        for (auto key : keys)
+                            copiedKeys += std::ranges::any_of(key, [&](const auto &delta) {
+                                return piece.m_nOrigMap[delta.vertex] >= 0;
+                            });
+                    for (size_t slot = 0; slot < pOrigSource->meshes.size(); ++slot) {
+                        const auto &mesh = pOrigSource->meshes[slot];
+                        const size_t count = piece.m_meshes[slot].numvertices;
+                        if (!count)
+                            continue;
+                        for (uint32_t v = mesh.vertexoffset; v < mesh.vertexoffset + mesh.numvertices; ++v) {
+                            if (piece.m_nOrigMap[v] >= 0 && (moving[v] || primary[v] != noKey)) {
+                                cache += count;
+                                if (i != 0)
+                                    extraCache += count; // Clamped bodyparts may draw with another original variant.
+                                break;
+                            }
+                        }
+                    }
+                }
+                return std::array{copiedKeys, cache, extraCache};
+            };
+
+            const auto before = score(newSource);
+            if (before[0] != 0) {
+                std::vector<int> order(pOrigSource->numfaces);
+                bool reordered = false;
+                for (const auto &mesh : pOrigSource->meshes) {
+                    auto faces = std::span(order).subspan(mesh.faceoffset, mesh.numfaces);
+                    for (int i = 0; i < std::ssize(faces); ++i)
+                        faces[i] = mesh.faceoffset + i;
+                    const auto key = [&](int id) {
+                        const auto &face = pOrigSource->face[id];
+                        const auto base = mesh.vertexoffset;
+                        return std::min({primary[base + face.a], primary[base + face.b], primary[base + face.c],
+                                         face.d ? primary[base + face.d] : noKey});
+                    };
+                    if (!std::ranges::is_sorted(faces, {}, key)) {
+                        std::ranges::stable_sort(faces, {}, key);
+                        reordered = true;
+                    }
+                }
+                if (reordered) {
+                    auto grouped = buildPieces(order);
+                    if (grouped.size() <= newSource.size()) {
+                        const auto after = score(grouped);
+                        if (after[0] < before[0] && after[1] <= before[1] && after[2] <= before[2]) {
+                            if (!ctx.options.quiet)
+                                MdlPrint("Flex-aware clamp {}: extra flex keys {} -> {}\n",
+                                         pOrigSource->filename, before[0], after[0]);
+                            newSource = std::move(grouped);
+                        }
+                    }
+                }
             }
         }
     }

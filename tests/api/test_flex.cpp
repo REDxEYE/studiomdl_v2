@@ -6,6 +6,10 @@
 
 #include "anim_helpers.hpp"
 #include "flex_helpers.hpp"
+#include "studio.h"
+
+#include <numeric>
+#include <tuple>
 
 using namespace coretest;
 using namespace flextest;
@@ -394,6 +398,96 @@ namespace {
         }
         return false;
     }
+}
+
+SMDL_TEST(flex_clamp_groups_local_keys) {
+    const auto build = [](smdl::FlexOptimizeMode mode) {
+        smdl::Model model("api/flex_clamp");
+        BasicGlobals(model, "flesh");
+        NoSequences(model);
+        model.setMaxVertices(1024, 1024);
+        model.setFlexOptimize(mode);
+        const auto root = model.addBone("root", smdl::NoBone, {0, 0, 0}, {0, 0, 0, 1});
+        auto mesh = model.addBodyGroup("body").createMesh("body");
+        auto geo = mesh.geometry();
+        const auto material = geo.addMaterial("flesh");
+        std::vector<smdl::Vec3> positions;
+        std::vector<uint32_t> a, b;
+        for (int i = 0; i < 682; ++i) {
+            auto &local = i % 2 == 0 ? a : b;
+            local.push_back(static_cast<uint32_t>(positions.size()));
+            const float x = float(i % 32) * 2.f, y = float(i / 32) * 2.f;
+            positions.insert(positions.end(), {{x, y, 0}, {x + 1, y, 0}, {x, y + 1, 0}});
+        }
+        std::vector<uint32_t> indices(positions.size());
+        std::iota(indices.begin(), indices.end(), 0);
+        geo.setPositions(positions);
+        geo.setNormals(std::vector<smdl::Vec3>(positions.size(), {0, 0, 1}));
+        geo.setWeights(1, std::vector<smdl::BoneId>(positions.size(), root), std::vector<float>(positions.size(), 1.f));
+        geo.setTriangles(indices, std::vector<smdl::MaterialId>(positions.size() / 3, material));
+        const auto left = geo.addShape("left", a, std::vector<smdl::Vec3>(a.size(), {0, 0, 1}));
+        geo.setShapeWrinkle(left, std::vector<float>(a.size(), .5f));
+        geo.addShape("right", b, std::vector<smdl::Vec3>(b.size(), {0, 0, 2}));
+        a.insert(a.end(), b.begin(), b.end());
+        std::ranges::sort(a);
+        geo.addShape("shared", a, std::vector<smdl::Vec3>(a.size(), {0, 0, 3}));
+        mesh.addCombinationControl("left", {"left"}, true);
+        mesh.addCombinationControl("right", {"right"});
+        mesh.addCombinationControl("shared", {"shared"});
+        return ResultFiles(model.compile());
+    };
+
+    struct Summary {
+        int descriptors;
+        std::map<std::string, int> records;
+        std::vector<std::tuple<std::string, int, float, float, short, short, uint8_t, uint8_t>> deltas;
+    };
+    const auto inspect = [](const Outputs &files) {
+        const auto &mdl = files.at("models/api/flex_clamp.mdl");
+        const auto &vvd = files.at("models/api/flex_clamp.vvd");
+        const auto *hdr = reinterpret_cast<const studiohdr_t *>(mdl.data());
+        const auto *vertices = reinterpret_cast<const vertexFileHeader_t *>(vvd.data())->GetVertexData();
+        Require(vertices != nullptr, "compiled mesh has VVD vertex data");
+        Require(hdr->numbodyparts == 2, "both partitions fit in two pieces");
+        Summary result{hdr->numflexdesc, {}, {}};
+        for (int p = 0; p < hdr->numbodyparts; ++p) {
+            const auto *submodel = hdr->pBodypart(p)->pModel(0);
+            Require(submodel->numvertices <= 1024, "piece obeys vertex clamp");
+            for (int m = 0; m < submodel->nummeshes; ++m) {
+                const auto *mesh = submodel->pMesh(m);
+                for (int f = 0; f < mesh->numflexes; ++f) {
+                    const auto *flex = mesh->pFlex(f);
+                    const std::string name = hdr->pFlexdesc(flex->flexdesc)->pszFACS();
+                    ++result.records[name];
+                    for (int v = 0; v < flex->numverts; ++v) {
+                        const bool wrinkle = flex->vertanimtype == Wrinkle;
+                        auto *delta = wrinkle ? flex->pVertanimWrinkle(v) : flex->pVertanim(v);
+                        const auto &pos = vertices[submodel->vertexindex / sizeof(mstudiovertex_t) + mesh->vertexoffset +
+                                                   delta->index].m_vecPosition;
+                        result.deltas.emplace_back(name, flex->flexpair, pos.x, pos.y, delta->GetDeltaFixed(1.f).z,
+                                                   wrinkle ? flex->pVertanimWrinkle(v)->wrinkledelta : 0,
+                                                   delta->speed, delta->side);
+                    }
+                }
+            }
+        }
+        std::ranges::sort(result.deltas);
+        return result;
+    };
+
+    const auto baseline = inspect(build(SMDL_FLEX_OPTIMIZE_OFF));
+    const auto enabled = build(SMDL_FLEX_OPTIMIZE_ON);
+    const auto optimized = inspect(enabled);
+    RequireSameOutputs(enabled, build(SMDL_FLEX_OPTIMIZE_AUTO));
+    Require(baseline.records == std::map<std::string, int>{{"leftL", 2}, {"right", 2}, {"shared", 2}},
+            "the input order duplicates both local flex keys");
+    Require(optimized.records == std::map<std::string, int>{{"leftL", 1}, {"right", 1}, {"shared", 2}},
+            "grouped pieces retain only the unavoidable shared key copy");
+    Require(std::ranges::any_of(optimized.deltas, [](const auto &delta) {
+        return std::get<0>(delta) == "leftL" && std::get<1>(delta) > 0 && std::get<5>(delta) != 0;
+    }), "the fixture produced a stereo flex with wrinkle data");
+    Require(optimized.descriptors == baseline.descriptors, "descriptor count is unchanged");
+    Require(optimized.deltas == baseline.deltas, "per-vertex flex deltas, stereo and wrinkle survive regrouping");
 }
 
 // A shape nothing uses adds no vertex animation source: the output equals the model without shapes
